@@ -1,0 +1,10 @@
+{
+  "expo": {
+    "name": "expo-linphone-example",
+    "slug": "expo-linphone-example",
+    "version": "1.0.0",
+    "android": {
+      "package": "expo.modules.linphone.example"
+    }
+  }
+}
