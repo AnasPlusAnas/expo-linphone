@@ -90,9 +90,8 @@ class ExpoLinphoneModule : Module() {
     Events("onRegistrationStateChanged")
 
     // -------- Linphone core lifecycle methods --------
-    AsyncFunction("initialize") { options: InitializeOptionsRecord ->
+        AsyncFunction("initialize") { options: InitializeOptionsRecord? ->
       synchronized(coreLock) {
-        // check if already initialized
         core?.let { existingCore ->
           return@AsyncFunction mapOf(
             "version" to existingCore.version,
@@ -104,17 +103,27 @@ class ExpoLinphoneModule : Module() {
           ?: throw CodedException("ERR_NO_CONTEXT", "Android React context is unavailable.", null)
 
         val enableDebug = options?.debug ?: false
+
+            // Run createCore, addListener, AND start() together on the Main Looper thread
+            val latch = java.util.concurrent.CountDownLatch(1)
+            var createdVersion = ""
+            mainHandler.post {
         val factory = Factory.instance()
         factory.setDebugMode(enableDebug, "ExpoLinphone")
 
         val newCore = factory.createCore(null, null, context)
-        // Automatically iterates Linphone's internal timers on Android's main looper
+              newCore.addListener(coreListener)
         newCore.isAutoIterateEnabled = true
         newCore.start()
 
         core = newCore
+              createdVersion = newCore.version
+              latch.countDown()
+            }
+            latch.await()
+
         return@AsyncFunction mapOf(
-          "version" to newCore.version,
+              "version" to createdVersion,
           "alreadyInitialized" to false
         )
       }
