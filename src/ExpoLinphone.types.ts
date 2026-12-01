@@ -43,6 +43,44 @@ export type RegistrationStateEvent = {
   identity: string;
 };
 
+export type CallDirection = 'Incoming' | 'Outgoing';
+
+export type CallState =
+  | 'Idle'
+  | 'IncomingReceived'
+  | 'PushIncomingReceived'
+  | 'OutgoingInit'
+  | 'OutgoingProgress'
+  | 'OutgoingRinging'
+  | 'OutgoingEarlyMedia'
+  | 'Connected'
+  | 'StreamsRunning'
+  | 'Pausing'
+  | 'Paused'
+  | 'Resuming'
+  | 'Referred'
+  | 'Error'
+  | 'End'
+  | 'PausedByRemote'
+  | 'UpdatedByRemote'
+  | 'IncomingEarlyMedia'
+  | 'Updating'
+  | 'Released'
+  | 'EarlyUpdatedByRemote'
+  | 'EarlyUpdating';
+
+export type CallStateEvent = {
+  /** Current call state (e.g. "IncomingReceived", "OutgoingRinging", "StreamsRunning", "End") */
+  state: CallState;
+  /** Status or error message from Linphone Core */
+  message: string;
+  /** Remote party SIP URI (e.g. "sip:6039@172.30.103.50") */
+  remoteAddress: string;
+  /** Whether this is an "Incoming" or "Outgoing" call */
+  direction: CallDirection;
+};
+
 export type ExpoLinphoneModuleEvents = {
   onRegistrationStateChanged: (event: RegistrationStateEvent) => void;
+  onCallStateChanged: (event: CallStateEvent) => void;
 };

@@ -16,6 +16,13 @@ declare class ExpoLinphoneModule extends NativeModule<ExpoLinphoneModuleEvents> 
   unregister(): Promise<void>;
   clearAccounts(): Promise<void>;
   getRegistrationState(): RegistrationState;
+
+  call(sipUri: string): Promise<void>;
+  answer(): Promise<void>;
+  hangup(): Promise<void>;
+  setMuted(muted: boolean): Promise<void>;
+  isMuted(): boolean;
+  setSpeakerEnabled(enabled: boolean): Promise<void>;
 }
 
 export default requireNativeModule<ExpoLinphoneModule>('ExpoLinphone');
