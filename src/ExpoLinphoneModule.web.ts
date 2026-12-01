@@ -1,6 +1,9 @@
-import { registerWebModule, NativeModule } from 'expo';
+import { NativeModule, registerWebModule } from 'expo';
 
-// ExpoLinphoneModule is not available on the web platform.
-class ExpoLinphoneModule extends NativeModule<Record<string, any>> {}
+class ExpoLinphoneModule extends NativeModule {
+  getCoreVersion(): string {
+    return 'web-unsupported';
+  }
+}
 
-export default registerWebModule(ExpoLinphoneModule, 'ExpoLinphoneModule');
+export default registerWebModule(ExpoLinphoneModule, 'ExpoLinphone');

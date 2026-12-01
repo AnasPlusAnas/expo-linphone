@@ -16,3 +16,8 @@ android {
     abortOnError false
   }
 }
+
+dependencies {
+  implementation project(':expo-modules-core')
+  implementation "org.linphone:linphone-sdk-android:5.4+"
+}

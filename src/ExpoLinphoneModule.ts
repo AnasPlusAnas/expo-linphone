@@ -1,10 +1,7 @@
 import { NativeModule, requireNativeModule } from 'expo';
 
-import { ExpoLinphoneModuleEvents } from './ExpoLinphone.types';
-
-declare class ExpoLinphoneModule extends NativeModule<ExpoLinphoneModuleEvents> {
-  hello(): string;
-  setValueAsync(value: string): Promise<void>;
+declare class ExpoLinphoneModule extends NativeModule {
+  getCoreVersion(): string;
 }
 
 export default requireNativeModule<ExpoLinphoneModule>('ExpoLinphone');

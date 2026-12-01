@@ -23,3 +23,9 @@ allprojects {
 
 apply plugin: "expo-root-project"
 apply plugin: "com.facebook.react.rootproject"
+
+allprojects {
+  repositories {
+    maven { url 'https://download.linphone.org/maven_repository' }
+  }
+}
