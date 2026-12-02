@@ -80,12 +80,14 @@ class ExpoLinphoneModule : Module() {
             state: Call.State,
             message: String
         ) {
+            val callId = getCallId(call)
             val remoteAddress = call.remoteAddress?.asStringUriOnly() ?: ""
             val direction = if (call.dir == Call.Dir.Incoming) "Incoming" else "Outgoing"
-            Log.d("ExpoLinphone", "CallListener state=${state.name} dir=$direction remote=$remoteAddress msg=$message")
+            Log.d("ExpoLinphone", "CallListener id=$callId state=${state.name} dir=$direction remote=$remoteAddress msg=$message")
             sendEvent(
                 "onCallStateChanged",
                 mapOf(
+                    "callId" to callId,
                     "state" to state.name,
                     "message" to message,
                     "remoteAddress" to remoteAddress,
@@ -100,6 +102,26 @@ class ExpoLinphoneModule : Module() {
             "ERR_NOT_INITIALIZED",
             "Linphone Core is not initialized. Call initialize() first.",
             null
+        )
+    }
+
+    private fun getCallId(call: Call): String {
+        return call.callLog?.callId?.takeIf { it.isNotBlank() }
+            ?: "${call.remoteAddress?.asStringUriOnly() ?: "unknown"}-${System.identityHashCode(call)}"
+    }
+
+    private fun findCallById(activeCore: Core, callId: String): Call? {
+        return activeCore.calls.firstOrNull { getCallId(it) == callId }
+    }
+
+    private fun serializeCall(call: Call): Map<String, Any> {
+        return mapOf(
+            "callId" to getCallId(call),
+            "remoteAddress" to (call.remoteAddress?.asStringUriOnly() ?: ""),
+            "direction" to if (call.dir == Call.Dir.Incoming) "Incoming" else "Outgoing",
+            "state" to call.state.name,
+            "duration" to call.duration,
+            "isInConference" to (call.conference != null)
         )
     }
 
@@ -163,7 +185,7 @@ class ExpoLinphoneModule : Module() {
             return@Function core != null
         }
 
-        // -------- Linphone registration methods --------
+        //region -------- Linphone registration methods --------
         AsyncFunction("register") { options: RegisterOptionsRecord ->
             synchronized(coreLock) {
                 val activeCore = requireCore()
@@ -255,8 +277,9 @@ class ExpoLinphoneModule : Module() {
             val state = core?.defaultAccount?.state ?: RegistrationState.None
             return@Function state.name
         }
+        //endregion -------- Linphone registration methods --------
 
-        // -------- Linphone audio call --------
+        //region -------- Linphone audio call --------
         AsyncFunction("call") { sipUri: String ->
             synchronized(coreLock) {
                 val activeCore = requireCore()
@@ -286,113 +309,127 @@ class ExpoLinphoneModule : Module() {
             }
         }
 
-        AsyncFunction("answer") {
-            synchronized(coreLock) {
-                val activeCore = requireCore()
-                mainHandler.post {
-                    val targetCall = activeCore.currentCall
-                        ?: activeCore.calls.firstOrNull {
-                            it.state == Call.State.IncomingReceived || it.state == Call.State.IncomingEarlyMedia
-                        }
-
-                    targetCall?.let { incoming ->
-                        val params = activeCore.createCallParams(incoming)
-                        params?.isAudioEnabled = true
-                        params?.isVideoEnabled = false
-                        if (params != null) {
-                            incoming.acceptWithParams(params)
-                        } else {
-                            incoming.accept()
-                        }
-                    }
-                }
-            }
-        }
-
-        AsyncFunction("hangup") {
-            synchronized(coreLock) {
-                val activeCore = requireCore()
-                mainHandler.post {
-                    val targetCall = activeCore.currentCall ?: activeCore.calls.firstOrNull()
-                    if (targetCall != null) {
-                        targetCall.terminate()
-                    } else {
-                        activeCore.terminateAllCalls()
-                    }
-                }
-            }
-        }
-
-        AsyncFunction("setMuted") { muted: Boolean ->
-            synchronized(coreLock) {
-                val activeCore = requireCore()
-                mainHandler.post {
-                    // Note: Linphone uses `isMicEnabled` (true = unmuted, false = muted)
-                    activeCore.isMicEnabled = !muted
-                }
-            }
-        }
-
-        Function("isMuted") {
-            val activeCore = core ?: return@Function false
-            return@Function !activeCore.isMicEnabled
-        }
-
-        AsyncFunction("setSpeakerEnabled") { enabled: Boolean ->
-            synchronized(coreLock) {
-                val activeCore = requireCore()
-                mainHandler.post {
-                    val targetType = if (enabled) AudioDevice.Type.Speaker else AudioDevice.Type.Earpiece
-                    val matchingDevice = activeCore.audioDevices.firstOrNull { it.type == targetType }
-                    if (matchingDevice != null) {
-                        activeCore.outputAudioDevice = matchingDevice
-                    }
-                }
-            }
-        }
-
-        AsyncFunction("sendDtmf") {digit: String ->
-            val normalized = digit.trim()
-            val validDigits = setOf<String>("0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "*", "#")
-
-            if (normalized !in validDigits) {
-                throw CodedException(
-                    "ERR_INVALID_DTMF",
-                    "Invalid DTMF digit '$digit'. Expected a single character: 0-9, *, #",
-                    null
-                )
-            }
-
-            val dtmfChar = normalized[0]
-
+        AsyncFunction("answer") { callId: String? ->
             synchronized(coreLock) {
                 val activeCore = requireCore()
                 val latch = java.util.concurrent.CountDownLatch(1)
-                var callError: CodedException? = null
+                var actionError: CodedException? = null
 
                 mainHandler.post {
-                    val targetCall = activeCore.currentCall ?: activeCore.calls.firstOrNull {
-                        it.state == Call.State.StreamsRunning || it.state == Call.State.Connected
+                    val targetCall = if (!callId.isNullOrBlank()) {
+                        findCallById(activeCore, callId)
+                    } else {
+                        activeCore.calls.firstOrNull {
+                            it.state == Call.State.IncomingReceived || it.state == Call.State.IncomingEarlyMedia
+                        } ?: activeCore.currentCall
                     }
 
                     if (targetCall == null) {
-                        callError = CodedException(
-                            "ERR_NO_ACTIVE_CALL",
-                            "Cannot send DTMF '$dtmfChar': no active call is currently connected.",
+                        actionError = CodedException(
+                            "ERR_CALL_NOT_FOUND",
+                            "No incoming call found${if (callId != null) " for callId '$callId'" else ""}.",
                             null
                         )
                     } else {
-                        activeCore.useRfc2833ForDtmf = true
-                        targetCall.sendDtmf(dtmfChar)
-                        activeCore.playDtmf(dtmfChar, 180)
+                        val params = activeCore.createCallParams(targetCall)
+                        params?.isAudioEnabled = true
+                        params?.isVideoEnabled = false
+                        if (params != null) {
+                            targetCall.acceptWithParams(params)
+                        } else {
+                            targetCall.accept()
+                        }
                     }
                     latch.countDown()
                 }
 
                 latch.await()
-                callError?.let { throw it }
+                actionError?.let { throw it }
             }
         }
+
+        AsyncFunction("hangup") { callId: String? ->
+            synchronized(coreLock) {
+                val activeCore = requireCore()
+                val latch = java.util.concurrent.CountDownLatch(1)
+                var actionError: CodedException? = null
+
+                mainHandler.post {
+                    if (!callId.isNullOrBlank()) {
+                        val targetCall = findCallById(activeCore, callId)
+                        if (targetCall == null) {
+                            actionError = CodedException("ERR_CALL_NOT_FOUND", "No call found for callId '$callId'.", null)
+                        } else {
+                            targetCall.terminate()
+                        }
+                    } else {
+                        val targetCall = activeCore.currentCall ?: activeCore.calls.firstOrNull()
+                        if (targetCall != null) {
+                            targetCall.terminate()
+                        } else {
+                            activeCore.terminateAllCalls()
+                        }
+                    }
+                    latch.countDown()
+                }
+
+                latch.await()
+                actionError?.let { throw it }
+            }
+        }
+
+        AsyncFunction("pauseCall") { callId: String ->
+            synchronized(coreLock) {
+                val activeCore = requireCore()
+                val latch = java.util.concurrent.CountDownLatch(1)
+                var actionError: CodedException? = null
+
+                mainHandler.post {
+                    val targetCall = findCallById(activeCore, callId)
+                    if (targetCall == null) {
+                        actionError = CodedException("ERR_CALL_NOT_FOUND", "No call found for callId '$callId'.", null)
+                    } else {
+                        targetCall.pause()
+                    }
+                    latch.countDown()
+                }
+
+                latch.await()
+                actionError?.let { throw it }
+            }
+        }
+
+        AsyncFunction("resumeCall") { callId: String ->
+            synchronized(coreLock) {
+                val activeCore = requireCore()
+                val latch = java.util.concurrent.CountDownLatch(1)
+                var actionError: CodedException? = null
+
+                mainHandler.post {
+                    val targetCall = findCallById(activeCore, callId)
+                    if (targetCall == null) {
+                        actionError = CodedException("ERR_CALL_NOT_FOUND", "No call found for callId '$callId'.", null)
+                    } else {
+                        targetCall.resume()
+                    }
+                    latch.countDown()
+                }
+
+                latch.await()
+                actionError?.let { throw it }
+            }
+        }
+
+        Function("getCalls") {
+            val activeCore = core ?: return@Function emptyList<Map<String, Any>>()
+            return@Function activeCore.calls.map { serializeCall(it) }
+        }
+
+        Function("getCurrentCall") {
+            val current = core?.currentCall ?: return@Function null
+            return@Function serializeCall(current)
+        }
+        //endregion -------- Linphone audio call --------
 
 
         OnDestroy {

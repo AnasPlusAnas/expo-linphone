@@ -69,7 +69,24 @@ export type CallState =
   | 'EarlyUpdatedByRemote'
   | 'EarlyUpdating';
 
+export type CallInfo = {
+  /** Unique SIP Call-ID identifying this call leg */
+  callId: string;
+  /** Remote party SIP URI (e.g. "sip:6039@172.30.103.50") */
+  remoteAddress: string;
+  /** Whether this leg is "Incoming" or "Outgoing" */
+  direction: CallDirection;
+  /** Current Linphone CallState */
+  state: CallState;
+  /** Elapsed call duration in seconds */
+  duration: number;
+  /** True if this leg is currently bridged into a local conference */
+  isInConference: boolean;
+};
+
 export type CallStateEvent = {
+  /** Unique SIP Call-ID identifying this call leg */
+  callId: string;
   /** Current call state (e.g. "IncomingReceived", "OutgoingRinging", "StreamsRunning", "End") */
   state: CallState;
   /** Status or error message from Linphone Core */
