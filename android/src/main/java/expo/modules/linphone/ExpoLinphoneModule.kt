@@ -20,6 +20,12 @@ import org.linphone.core.MediaDirection
 import org.linphone.core.RegistrationState
 import org.linphone.core.TransportType
 import java.util.concurrent.CountDownLatch
+import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.os.Build
+
 
 class InitializeOptionsRecord : Record {
     @Field
@@ -50,11 +56,98 @@ class RegisterOptionsRecord : Record {
 }
 
 class ExpoLinphoneModule : Module() {
-    // 2. Single engine instance for the entire module + lock object to prevent race conditions
     @Volatile
     private var core: Core? = null
     private val coreLock = Any()
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    companion object {
+        @Volatile
+        private var activeInstance: ExpoLinphoneModule? = null
+
+        fun handleNotificationAnswer(callId: String?) {
+            activeInstance?.answerFromNotification(callId)
+        }
+
+        fun handleNotificationDecline(callId: String?) {
+            activeInstance?.declineFromNotification(callId)
+        }
+    }
+
+    private fun answerFromNotification(callId: String?) {
+        val activeCore = core ?: return
+        mainHandler.post {
+            val targetCall = if (!callId.isNullOrBlank()) {
+                findCallById(activeCore, callId)
+            } else {
+                activeCore.calls.firstOrNull {
+                    it.state == Call.State.IncomingReceived || it.state == Call.State.IncomingEarlyMedia
+                }
+            }
+            targetCall?.let { incoming ->
+                val params = activeCore.createCallParams(incoming)
+                params?.isAudioEnabled = true
+                params?.isVideoEnabled = false
+                if (params != null) incoming.acceptWithParams(params) else incoming.accept()
+            }
+        }
+    }
+
+    private fun declineFromNotification(callId: String?) {
+        val activeCore = core ?: return
+        mainHandler.post {
+            val targetCall = if (!callId.isNullOrBlank()) {
+                findCallById(activeCore, callId)
+            } else {
+                activeCore.currentCall ?: activeCore.calls.firstOrNull()
+            }
+            targetCall?.terminate()
+        }
+    }
+
+    private var audioFocusRequest: AudioFocusRequest? = null
+
+    private fun requestCallAudioFocus() {
+        val context = appContext.reactContext ?: return
+        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            if (audioFocusRequest != null) return
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build()
+            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+                .setAudioAttributes(attrs)
+                .build()
+            if (audioManager.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+                audioFocusRequest = req
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            audioManager.requestAudioFocus(
+                null,
+                AudioManager.STREAM_VOICE_CALL,
+                AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE
+            )
+        }
+    }
+
+    private fun abandonCallAudioFocus() {
+        val context = appContext.reactContext ?: return
+        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            audioFocusRequest?.let { req ->
+                audioManager.abandonAudioFocusRequest(req)
+                audioFocusRequest = null
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            audioManager.abandonAudioFocus(null)
+        }
+    }
+
     @Volatile
     private var activeConference: Conference? = null
 
@@ -85,9 +178,36 @@ class ExpoLinphoneModule : Module() {
             message: String
         ) {
             val callId = getCallId(call)
-            val remoteAddress = call.remoteAddress?.asStringUriOnly() ?: ""
+            val remoteAddress = call.remoteAddress.asStringUriOnly() ?: ""
             val direction = if (call.dir == Call.Dir.Incoming) "Incoming" else "Outgoing"
             Log.d("ExpoLinphone", "CallListener id=$callId state=${state.name} dir=$direction remote=$remoteAddress msg=$message")
+
+            appContext.reactContext?.let { ctx ->
+                when (state) {
+                    Call.State.IncomingReceived,
+                    Call.State.IncomingEarlyMedia -> {
+                        requestCallAudioFocus()
+                        LinphoneCallService.start(ctx, callId, remoteAddress, state.name, isIncomingRinging = true)
+                    }
+                    Call.State.OutgoingInit,
+                    Call.State.Connected,
+                    Call.State.StreamsRunning -> {
+                        requestCallAudioFocus()
+                        LinphoneCallService.start(ctx, callId, remoteAddress, state.name, isIncomingRinging = false)
+                    }
+                    Call.State.End,
+                    Call.State.Released,
+                    Call.State.Error -> {
+                        if (core.callsNb == 0) {
+                            abandonCallAudioFocus()
+                            LinphoneCallService.stop(ctx)
+                        }
+                    }
+                    else -> {}
+                }
+            }
+
+
             sendEvent(
                 "onCallStateChanged",
                 mapOf(
@@ -100,6 +220,7 @@ class ExpoLinphoneModule : Module() {
             )
         }
 
+
         override fun onConferenceStateChanged(
             core: Core,
             conference: Conference,
@@ -110,7 +231,10 @@ class ExpoLinphoneModule : Module() {
             } else {
                 conference
             }
-            Log.d("ExpoLinphone", "ConferenceListener state=${state.name} participants=${conference.participantCount} isIn=${conference.isIn}")
+            Log.d(
+                "ExpoLinphone",
+                "ConferenceListener state=${state.name} participants=${conference.participantCount} isIn=${conference.isIn}"
+            )
             sendEvent(
                 "onConferenceStateChanged",
                 mapOf(
@@ -136,8 +260,8 @@ class ExpoLinphoneModule : Module() {
     }
 
     private fun getCallId(call: Call): String {
-        return call.callLog?.callId?.takeIf { it.isNotBlank() }
-            ?: "${call.remoteAddress?.asStringUriOnly() ?: "unknown"}-${System.identityHashCode(call)}"
+        return call.callLog.callId?.takeIf { it.isNotBlank() }
+            ?: "${call.remoteAddress.asStringUriOnly() ?: "unknown"}-${System.identityHashCode(call)}"
     }
 
     private fun findCallById(activeCore: Core, callId: String): Call? {
@@ -147,7 +271,7 @@ class ExpoLinphoneModule : Module() {
     private fun serializeCall(call: Call): Map<String, Any> {
         return mapOf(
             "callId" to getCallId(call),
-            "remoteAddress" to (call.remoteAddress?.asStringUriOnly() ?: ""),
+            "remoteAddress" to (call.remoteAddress.asStringUriOnly() ?: ""),
             "direction" to if (call.dir == Call.Dir.Incoming) "Incoming" else "Outgoing",
             "state" to call.state.name,
             "duration" to call.duration,
@@ -169,8 +293,10 @@ class ExpoLinphoneModule : Module() {
         // Declare event names that Kotlin is allowed to emit to JavaScript
         Events("onRegistrationStateChanged", "onCallStateChanged", "onConferenceStateChanged")
 
-        // -------- Linphone core lifecycle methods --------
+        //region -------- Linphone core lifecycle methods --------
         AsyncFunction("initialize") { options: InitializeOptionsRecord? ->
+            activeInstance = this@ExpoLinphoneModule
+
             synchronized(coreLock) {
                 core?.let { existingCore ->
                     return@AsyncFunction mapOf(
@@ -185,7 +311,7 @@ class ExpoLinphoneModule : Module() {
                 val enableDebug = options?.debug ?: false
 
                 // Run createCore, addListener, AND start() together on the Main Looper thread
-                val latch = java.util.concurrent.CountDownLatch(1)
+                val latch = CountDownLatch(1)
                 var createdVersion = ""
                 mainHandler.post {
                     val factory = Factory.instance()
@@ -212,6 +338,8 @@ class ExpoLinphoneModule : Module() {
         AsyncFunction("terminate") {
             synchronized(coreLock) {
                 core?.let { existingCore ->
+                    abandonCallAudioFocus()
+                    appContext.reactContext?.let { LinphoneCallService.stop(it) }
                     existingCore.stop()
                     core = null
                 }
@@ -221,6 +349,7 @@ class ExpoLinphoneModule : Module() {
         Function("isInitialized") {
             return@Function core != null
         }
+        //endregion -------- Linphone core lifecycle methods --------
 
         //region -------- Linphone registration methods --------
         AsyncFunction("register") { options: RegisterOptionsRecord ->
@@ -357,7 +486,7 @@ class ExpoLinphoneModule : Module() {
         AsyncFunction("answer") { callId: String? ->
             synchronized(coreLock) {
                 val activeCore = requireCore()
-                val latch = java.util.concurrent.CountDownLatch(1)
+                val latch = CountDownLatch(1)
                 var actionError: CodedException? = null
 
                 mainHandler.post {
@@ -403,7 +532,8 @@ class ExpoLinphoneModule : Module() {
                     if (!callId.isNullOrBlank()) {
                         val targetCall = findCallById(activeCore, callId)
                         if (targetCall == null) {
-                            actionError = CodedException("ERR_CALL_NOT_FOUND", "No call found for callId '$callId'.", null)
+                            actionError =
+                                CodedException("ERR_CALL_NOT_FOUND", "No call found for callId '$callId'.", null)
                         } else {
                             targetCall.terminate()
                         }
@@ -496,7 +626,7 @@ class ExpoLinphoneModule : Module() {
         AsyncFunction("pauseCall") { callId: String ->
             synchronized(coreLock) {
                 val activeCore = requireCore()
-                val latch = java.util.concurrent.CountDownLatch(1)
+                val latch = CountDownLatch(1)
                 var actionError: CodedException? = null
 
                 mainHandler.post {
@@ -611,12 +741,17 @@ class ExpoLinphoneModule : Module() {
                         conference == null -> {
                             actionError = CodedException("ERR_NO_CONFERENCE", "No active conference found.", null)
                         }
+
                         targetCall == null || remoteAddress == null -> {
-                            actionError = CodedException("ERR_CALL_NOT_FOUND", "No call found for callId '$callId'.", null)
+                            actionError =
+                                CodedException("ERR_CALL_NOT_FOUND", "No call found for callId '$callId'.", null)
                         }
+
                         participant == null -> {
-                            actionError = CodedException("ERR_PARTICIPANT_NOT_FOUND", "callId '$callId' not a participant.", null)
+                            actionError =
+                                CodedException("ERR_PARTICIPANT_NOT_FOUND", "callId '$callId' not a participant.", null)
                         }
+
                         else -> {
                             conference.removeParticipant(participant)
                         }
@@ -700,8 +835,11 @@ class ExpoLinphoneModule : Module() {
                         existingCore.accountList.forEach { it.removeListener(accountListener) }
                         existingCore.removeListener(coreListener)
                         existingCore.stop()
+                        abandonCallAudioFocus()
+                        appContext.reactContext?.let { LinphoneCallService.stop(it) }
                     }
                 }
+                activeInstance = null
                 activeConference = null
                 core = null
             }
