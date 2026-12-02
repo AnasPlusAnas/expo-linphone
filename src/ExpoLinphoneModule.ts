@@ -1,6 +1,7 @@
 import { NativeModule, requireNativeModule } from 'expo';
 import {
   CallInfo,
+  ConferenceInfo,
   CoreInfo,
   DtmfDigit,
   ExpoLinphoneModuleEvents,
@@ -34,6 +35,13 @@ declare class ExpoLinphoneModule extends NativeModule<ExpoLinphoneModuleEvents> 
   isMuted(): boolean;
   setSpeakerEnabled(enabled: boolean): Promise<void>;
   sendDtmf(digit: DtmfDigit): Promise<void>;
+
+  mergeCallsIntoConference(): Promise<void>;
+  removeFromConference(callId: string): Promise<void>;
+  leaveConference(): Promise<void>;
+  enterConference(): Promise<void>;
+  terminateConference(): Promise<void>;
+  getConferenceInfo(): ConferenceInfo | null;
 }
 
 export default requireNativeModule<ExpoLinphoneModule>('ExpoLinphone');

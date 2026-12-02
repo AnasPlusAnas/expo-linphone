@@ -99,7 +99,30 @@ export type CallStateEvent = {
 
 export type DtmfDigit = '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' | '*' | '#';
 
+export type ConferenceState =
+  | 'None'
+  | 'Instantiated'
+  | 'CreationPending'
+  | 'Created'
+  | 'CreationFailed'
+  | 'TerminationPending'
+  | 'Terminated'
+  | 'TerminationFailed'
+  | 'Deleted';
+
+export type ConferenceInfo = {
+  /** Current conference lifecycle state */
+  state: ConferenceState;
+  /** Number of remote participants currently in the conference */
+  participantCount: number;
+  /** True if the local user is actively joined in the conference audio bridge */
+  isInConference: boolean;
+};
+
+export type ConferenceStateEvent = ConferenceInfo;
+
 export type ExpoLinphoneModuleEvents = {
   onRegistrationStateChanged: (event: RegistrationStateEvent) => void;
   onCallStateChanged: (event: CallStateEvent) => void;
+  onConferenceStateChanged: (event: ConferenceStateEvent) => void;
 };

@@ -1,5 +1,6 @@
 package expo.modules.linphone
 
+import org.linphone.core.Conference
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
@@ -18,6 +19,7 @@ import org.linphone.core.Factory
 import org.linphone.core.MediaDirection
 import org.linphone.core.RegistrationState
 import org.linphone.core.TransportType
+import java.util.concurrent.CountDownLatch
 
 class InitializeOptionsRecord : Record {
     @Field
@@ -53,6 +55,8 @@ class ExpoLinphoneModule : Module() {
     private var core: Core? = null
     private val coreLock = Any()
     private val mainHandler = Handler(Looper.getMainLooper())
+    @Volatile
+    private var activeConference: Conference? = null
 
     private val accountListener = object : AccountListenerStub() {
         override fun onRegistrationStateChanged(
@@ -95,6 +99,32 @@ class ExpoLinphoneModule : Module() {
                 )
             )
         }
+
+        override fun onConferenceStateChanged(
+            core: Core,
+            conference: Conference,
+            state: Conference.State
+        ) {
+            activeConference = if (state == Conference.State.Deleted || state == Conference.State.Terminated) {
+                null
+            } else {
+                conference
+            }
+            Log.d("ExpoLinphone", "ConferenceListener state=${state.name} participants=${conference.participantCount} isIn=${conference.isIn}")
+            sendEvent(
+                "onConferenceStateChanged",
+                mapOf(
+                    "state" to state.name,
+                    "participantCount" to conference.participantCount,
+                    "isInConference" to conference.isIn
+                )
+            )
+        }
+
+    }
+
+    private fun getActiveConference(activeCore: Core): Conference? {
+        return activeConference ?: activeCore.calls.firstNotNullOfOrNull { it.conference }
     }
 
     private fun requireCore(): Core {
@@ -125,12 +155,19 @@ class ExpoLinphoneModule : Module() {
         )
     }
 
+    private fun serializeConference(conference: Conference): Map<String, Any> {
+        return mapOf(
+            "state" to conference.state.name,
+            "participantCount" to conference.participantCount,
+            "isInConference" to conference.isIn
+        )
+    }
 
     override fun definition() = ModuleDefinition {
         Name("ExpoLinphone")
 
         // Declare event names that Kotlin is allowed to emit to JavaScript
-        Events("onRegistrationStateChanged", "onCallStateChanged")
+        Events("onRegistrationStateChanged", "onCallStateChanged", "onConferenceStateChanged")
 
         // -------- Linphone core lifecycle methods --------
         AsyncFunction("initialize") { options: InitializeOptionsRecord? ->
@@ -359,7 +396,7 @@ class ExpoLinphoneModule : Module() {
         AsyncFunction("hangup") { callId: String? ->
             synchronized(coreLock) {
                 val activeCore = requireCore()
-                val latch = java.util.concurrent.CountDownLatch(1)
+                val latch = CountDownLatch(1)
                 var actionError: CodedException? = null
 
                 mainHandler.post {
@@ -383,6 +420,76 @@ class ExpoLinphoneModule : Module() {
 
                 latch.await()
                 actionError?.let { throw it }
+            }
+        }
+
+        AsyncFunction("setMuted") { muted: Boolean ->
+            synchronized(coreLock) {
+                val activeCore = requireCore()
+                val latch = CountDownLatch(1)
+                mainHandler.post {
+                    activeCore.isMicEnabled = !muted
+                    latch.countDown()
+                }
+                latch.await()
+            }
+        }
+
+        Function("isMuted") {
+            val activeCore = core ?: return@Function false
+            return@Function !activeCore.isMicEnabled
+        }
+
+        AsyncFunction("setSpeakerEnabled") { enabled: Boolean ->
+            synchronized(coreLock) {
+                val activeCore = requireCore()
+                val latch = CountDownLatch(1)
+                mainHandler.post {
+                    val targetType = if (enabled) AudioDevice.Type.Speaker else AudioDevice.Type.Earpiece
+                    val matchingDevice = activeCore.audioDevices.firstOrNull { it.type == targetType }
+                    if (matchingDevice != null) {
+                        activeCore.outputAudioDevice = matchingDevice
+                    }
+                    latch.countDown()
+                }
+                latch.await()
+            }
+        }
+
+        AsyncFunction("sendDtmf") { digit: String ->
+            val normalized = digit.trim().uppercase()
+            val validDigits = setOf("0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "*", "#")
+            if (normalized !in validDigits) {
+                throw CodedException(
+                    "ERR_INVALID_DTMF",
+                    "Invalid DTMF digit '$digit'. Expected a single character: 0-9, *",
+                    null
+                )
+            }
+            val dtmfChar = normalized[0]
+            synchronized(coreLock) {
+                val activeCore = requireCore()
+                val latch = CountDownLatch(1)
+                var callError: CodedException? = null
+                mainHandler.post {
+                    val targetCall = activeCore.currentCall ?: activeCore.calls.firstOrNull {
+                        it.state == Call.State.StreamsRunning || it.state == Call.State.Connected
+                    }
+                    if (targetCall == null) {
+                        callError = CodedException(
+                            "ERR_NO_ACTIVE_CALL",
+                            "Cannot send DTMF '$dtmfChar': no active call is currently connected.",
+                            null
+                        )
+                    } else {
+                        activeCore.useRfc2833ForDtmf = true
+                        targetCall.sendDtmf(dtmfChar)
+                        activeCore.playDtmf(dtmfChar, 180)
+                    }
+                    latch.countDown()
+                }
+                latch.await()
+                callError?.let { throw it }
             }
         }
 
@@ -410,7 +517,7 @@ class ExpoLinphoneModule : Module() {
         AsyncFunction("resumeCall") { callId: String ->
             synchronized(coreLock) {
                 val activeCore = requireCore()
-                val latch = java.util.concurrent.CountDownLatch(1)
+                val latch = CountDownLatch(1)
                 var actionError: CodedException? = null
 
                 mainHandler.post {
@@ -439,6 +546,152 @@ class ExpoLinphoneModule : Module() {
         }
         //endregion -------- Linphone audio call --------
 
+        //region -------- Linphone conference call --------
+        AsyncFunction("mergeCallsIntoConference") {
+            synchronized(coreLock) {
+                val activeCore = requireCore()
+                val latch = CountDownLatch(1)
+                var actionError: CodedException? = null
+
+                mainHandler.post {
+                    if (activeCore.callsNb < 2) {
+                        actionError = CodedException(
+                            "ERR_INSUFFICIENT_CALLS",
+                            "At least 2 active or paused calls are required to start a conference.",
+                            null
+                        )
+                    } else {
+                        val confParams = activeCore.createConferenceParams(null)
+                        confParams.isAudioEnabled = true
+                        confParams.isVideoEnabled = false
+
+                        val conference = getActiveConference(activeCore)
+                            ?: activeCore.createConferenceWithParams(confParams)
+
+                        if (conference == null) {
+                            actionError = CodedException(
+                                "ERR_CONFERENCE_CREATE_FAILED",
+                                "Failed to instantiate local conference.",
+                                null
+                            )
+                        } else {
+                            activeConference = conference
+                            val participantAddresses = activeCore.calls
+                                .mapNotNull { it.remoteAddress }
+                                .toTypedArray()
+
+                            val callParams = activeCore.createCallParams(null)
+                            callParams?.isAudioEnabled = true
+                            callParams?.isVideoEnabled = false
+
+                            conference.inviteParticipants(participantAddresses, callParams)
+                        }
+                    }
+                    latch.countDown()
+                }
+
+                latch.await()
+                actionError?.let { throw it }
+            }
+        }
+
+        AsyncFunction("removeFromConference") { callId: String ->
+            synchronized(coreLock) {
+                val activeCore = requireCore()
+                val latch = CountDownLatch(1)
+                var actionError: CodedException? = null
+
+                mainHandler.post {
+                    val conference = getActiveConference(activeCore)
+                    val targetCall = findCallById(activeCore, callId)
+                    val remoteAddress = targetCall?.remoteAddress
+                    val participant = remoteAddress?.let { conference?.findParticipant(it) }
+
+                    when {
+                        conference == null -> {
+                            actionError = CodedException("ERR_NO_CONFERENCE", "No active conference found.", null)
+                        }
+                        targetCall == null || remoteAddress == null -> {
+                            actionError = CodedException("ERR_CALL_NOT_FOUND", "No call found for callId '$callId'.", null)
+                        }
+                        participant == null -> {
+                            actionError = CodedException("ERR_PARTICIPANT_NOT_FOUND", "callId '$callId' not a participant.", null)
+                        }
+                        else -> {
+                            conference.removeParticipant(participant)
+                        }
+                    }
+                    latch.countDown()
+                }
+
+                latch.await()
+                actionError?.let { throw it }
+            }
+        }
+
+        AsyncFunction("leaveConference") {
+            synchronized(coreLock) {
+                val activeCore = requireCore()
+                val latch = CountDownLatch(1)
+                var actionError: CodedException? = null
+                mainHandler.post {
+                    val conference = getActiveConference(activeCore)
+                    if (conference == null) {
+                        actionError = CodedException("ERR_NO_CONFERENCE", "No active conference found.", null)
+                    } else {
+                        conference.leave()
+                    }
+                    latch.countDown()
+                }
+                latch.await()
+                actionError?.let { throw it }
+            }
+        }
+
+        AsyncFunction("enterConference") {
+            synchronized(coreLock) {
+                val activeCore = requireCore()
+                val latch = CountDownLatch(1)
+                var actionError: CodedException? = null
+                mainHandler.post {
+                    val conference = getActiveConference(activeCore)
+                    if (conference == null) {
+                        actionError = CodedException("ERR_NO_CONFERENCE", "No active conference found.", null)
+                    } else {
+                        conference.enter()
+                    }
+                    latch.countDown()
+                }
+                latch.await()
+                actionError?.let { throw it }
+            }
+        }
+
+        AsyncFunction("terminateConference") {
+            synchronized(coreLock) {
+                val activeCore = requireCore()
+                val latch = CountDownLatch(1)
+                var actionError: CodedException? = null
+                mainHandler.post {
+                    val conference = getActiveConference(activeCore)
+                    if (conference == null) {
+                        actionError = CodedException("ERR_NO_CONFERENCE", "No active conference found.", null)
+                    } else {
+                        conference.terminate()
+                    }
+                    latch.countDown()
+                }
+                latch.await()
+                actionError?.let { throw it }
+            }
+        }
+
+        Function("getConferenceInfo") {
+            val activeCore = core ?: return@Function null
+            val conference = getActiveConference(activeCore) ?: return@Function null
+            return@Function serializeConference(conference)
+        }
+        //endregion -------- Linphone conference call --------
 
         OnDestroy {
             synchronized(coreLock) {
@@ -449,6 +702,7 @@ class ExpoLinphoneModule : Module() {
                         existingCore.stop()
                     }
                 }
+                activeConference = null
                 core = null
             }
         }
