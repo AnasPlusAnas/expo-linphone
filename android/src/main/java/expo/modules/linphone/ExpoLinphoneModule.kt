@@ -288,8 +288,7 @@ class ExpoLinphoneModule : Module() {
                 }
 
                 mainHandler.post {
-                    // interpretUrl accepts both "6039" (uses defaultAccount domain) and "sip:6039@172.30.103.50"
-                    val address = activeCore.interpretUrl(sipUri.trim())
+                    val address = activeCore.interpretUrl(sipUri.trim(), false)
                     if (address == null) {
                         Log.e("ExpoLinphone", "Invalid destination SIP URI: $sipUri")
                         return@post
@@ -300,6 +299,14 @@ class ExpoLinphoneModule : Module() {
                     params?.isVideoEnabled = false
                     params?.audioDirection = MediaDirection.SendRecv
 
+                    // Match the registered account whose domain matches the target URI (e.g. sip.linphone.org)
+                    val matchingAccount = activeCore.accountList.firstOrNull {
+                        it.params.domain.equals(address.domain, ignoreCase = true)
+                    }
+                    if (matchingAccount != null) {
+                        params?.account = matchingAccount
+                    }
+
                     if (params != null) {
                         activeCore.inviteAddressWithParams(address, params)
                     } else {
@@ -308,6 +315,7 @@ class ExpoLinphoneModule : Module() {
                 }
             }
         }
+
 
         AsyncFunction("answer") { callId: String? ->
             synchronized(coreLock) {
