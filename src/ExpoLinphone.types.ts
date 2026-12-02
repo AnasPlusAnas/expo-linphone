@@ -4,6 +4,10 @@ export type InitializeOptions = {
    * @default false
    */
   debug?: boolean;
+  /**
+   * Optional Android call notification branding, localization, and ringtone settings.
+   */
+  notifications?: NotificationOptions;
 };
 
 export type CoreInfo = {
@@ -120,6 +124,27 @@ export type ConferenceInfo = {
 };
 
 export type ConferenceStateEvent = ConferenceInfo;
+
+export type NotificationOptions = {
+  /** Notification title for incoming calls (Android < 12 fallback). @default "Incoming Voice Call" */
+  incomingTitle?: string;
+  /** Notification title prefix for ongoing calls (Android < 12 fallback). @default "Voice Call" */
+  ongoingTitle?: string;
+  /** Label for the Answer action button. @default "Answer" */
+  answerButtonText?: string;
+  /** Label for the Decline action button on incoming calls. @default "Decline" */
+  declineButtonText?: string;
+  /** Label for the Hangup action button on ongoing calls. @default "Hangup" */
+  hangupButtonText?: string;
+  /** Android notification channel name for incoming call alerts. @default "Incoming Voice Calls" */
+  incomingChannelName?: string;
+  /** Android notification channel name for active call status. @default "Active Voice Calls" */
+  ongoingChannelName?: string;
+  /** Whether to play the default system ringtone on incoming calls. @default true */
+  ringtoneEnabled?: boolean;
+  /** Optional drawable resource name from the host app (e.g. "notification_icon") */
+  smallIconName?: string;
+};
 
 export type ExpoLinphoneModuleEvents = {
   onRegistrationStateChanged: (event: RegistrationStateEvent) => void;

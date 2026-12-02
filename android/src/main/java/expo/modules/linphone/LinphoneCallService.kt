@@ -16,19 +16,29 @@ import android.media.RingtoneManager
 import android.os.Build
 import android.os.IBinder
 
+data class NotificationConfig(
+    val incomingTitle: String = "Incoming Voice Call",
+    val ongoingTitle: String = "Voice Call",
+    val answerButtonText: String = "Answer",
+    val declineButtonText: String = "Decline",
+    val hangupButtonText: String = "Hangup",
+    val incomingChannelName: String = "Incoming Voice Calls",
+    val ongoingChannelName: String = "Active Voice Calls",
+    val ringtoneEnabled: Boolean = true,
+    val smallIconName: String? = null
+)
+
 class LinphoneCallActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val callId = intent.getStringExtra(LinphoneCallService.EXTRA_CALL_ID)
         when (intent.action) {
             LinphoneCallService.ACTION_ANSWER -> {
                 ExpoLinphoneModule.handleNotificationAnswer(callId)
-                // Bring the app UI to the foreground when answering from the banner
                 context.packageManager.getLaunchIntentForPackage(context.packageName)?.let { launch ->
                     launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                     context.startActivity(launch)
                 }
             }
-
             LinphoneCallService.ACTION_DECLINE -> {
                 ExpoLinphoneModule.handleNotificationDecline(callId)
             }
@@ -49,6 +59,9 @@ class LinphoneCallService : Service() {
 
         const val ACTION_ANSWER = "expo.modules.linphone.ACTION_ANSWER"
         const val ACTION_DECLINE = "expo.modules.linphone.ACTION_DECLINE"
+
+        @Volatile
+        var config: NotificationConfig = NotificationConfig()
 
         private var activeRingtone: Ringtone? = null
 
@@ -78,7 +91,7 @@ class LinphoneCallService : Service() {
         }
 
         private fun startRingtone(context: Context) {
-            if (activeRingtone?.isPlaying == true) return
+            if (!config.ringtoneEnabled || activeRingtone?.isPlaying == true) return
             try {
                 val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
                 val ringtone = RingtoneManager.getRingtone(context, uri)
@@ -87,23 +100,35 @@ class LinphoneCallService : Service() {
                 }
                 ringtone?.play()
                 activeRingtone = ringtone
-            } catch (_: Exception) {
-            }
+            } catch (_: Exception) {}
         }
 
         private fun stopRingtone() {
             try {
                 activeRingtone?.stop()
-            } catch (_: Exception) {
-            }
+            } catch (_: Exception) {}
             activeRingtone = null
         }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    private fun resolveSmallIcon(isIncomingRinging: Boolean): Int {
+        val customName = config.smallIconName?.takeIf { it.isNotBlank() }
+        if (customName != null) {
+            val resId = resources.getIdentifier(customName, "drawable", packageName)
+            if (resId != 0) return resId
+        }
+        return if (isIncomingRinging) {
+            android.R.drawable.sym_call_incoming
+        } else {
+            android.R.drawable.sym_call_outgoing
+        }
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        createNotificationChannels()
+        val currentConfig = config
+        createNotificationChannels(currentConfig)
 
         val callId = intent?.getStringExtra(EXTRA_CALL_ID) ?: ""
         val remoteAddress = intent?.getStringExtra(EXTRA_REMOTE_ADDRESS) ?: "SIP Call"
@@ -151,6 +176,7 @@ class LinphoneCallService : Service() {
         )
 
         val channelId = if (isIncomingRinging) INCOMING_CHANNEL_ID else ONGOING_CHANNEL_ID
+        val smallIcon = resolveSmallIcon(isIncomingRinging)
 
         val notification = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val caller = Person.Builder()
@@ -165,7 +191,7 @@ class LinphoneCallService : Service() {
             }
 
             Notification.Builder(this, channelId)
-                .setSmallIcon(android.R.drawable.sym_call_incoming)
+                .setSmallIcon(smallIcon)
                 .setStyle(style)
                 .setCategory(Notification.CATEGORY_CALL)
                 .setOngoing(true)
@@ -185,21 +211,24 @@ class LinphoneCallService : Service() {
             }
 
             builder
-                .setContentTitle(if (isIncomingRinging) "Incoming Voice Call" else "Voice Call ($callState)")
+                .setContentTitle(
+                    if (isIncomingRinging) currentConfig.incomingTitle
+                    else "${currentConfig.ongoingTitle} ($callState)"
+                )
                 .setContentText(remoteAddress)
-                .setSmallIcon(if (isIncomingRinging) android.R.drawable.sym_call_incoming else android.R.drawable.sym_call_outgoing)
+                .setSmallIcon(smallIcon)
                 .setCategory(Notification.CATEGORY_CALL)
                 .setOngoing(true)
                 .apply {
                     if (contentPendingIntent != null) setContentIntent(contentPendingIntent)
                     if (isIncomingRinging) {
                         @Suppress("DEPRECATION")
-                        addAction(android.R.drawable.ic_menu_call, "Answer", answerIntent)
+                        addAction(android.R.drawable.ic_menu_call, currentConfig.answerButtonText, answerIntent)
                     }
                     @Suppress("DEPRECATION")
                     addAction(
                         android.R.drawable.ic_menu_close_clear_cancel,
-                        if (isIncomingRinging) "Decline" else "Hangup",
+                        if (isIncomingRinging) currentConfig.declineButtonText else currentConfig.hangupButtonText,
                         declineIntent
                     )
                 }
@@ -224,39 +253,30 @@ class LinphoneCallService : Service() {
         super.onDestroy()
     }
 
-    private fun createNotificationChannels() {
+    private fun createNotificationChannels(currentConfig: NotificationConfig) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
-            // 1. High-importance channel so incoming calls pop up as heads-up banners
-            if (manager.getNotificationChannel(INCOMING_CHANNEL_ID) == null) {
-                val incomingChannel = NotificationChannel(
-                    INCOMING_CHANNEL_ID,
-                    "Incoming Voice Calls",
-                    NotificationManager.IMPORTANCE_HIGH
-                ).apply {
-                    description = "Heads-up alerts for incoming SIP voice calls"
-                    setSound(
-                        null,
-                        AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE).build()
-                    )
-                    enableVibration(true)
-                }
-                manager.createNotificationChannel(incomingChannel)
+            val incomingChannel = NotificationChannel(
+                INCOMING_CHANNEL_ID,
+                currentConfig.incomingChannelName,
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Heads-up alerts for incoming SIP voice calls"
+                setSound(null, AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE).build())
+                enableVibration(true)
             }
+            manager.createNotificationChannel(incomingChannel)
 
-            // 2. Low-importance channel for ongoing active calls (no repeated sound/popup)
-            if (manager.getNotificationChannel(ONGOING_CHANNEL_ID) == null) {
-                val ongoingChannel = NotificationChannel(
-                    ONGOING_CHANNEL_ID,
-                    "Active Voice Calls",
-                    NotificationManager.IMPORTANCE_LOW
-                ).apply {
-                    description = "Ongoing status bar indicator during active calls"
-                    setShowBadge(false)
-                }
-                manager.createNotificationChannel(ongoingChannel)
+            val ongoingChannel = NotificationChannel(
+                ONGOING_CHANNEL_ID,
+                currentConfig.ongoingChannelName,
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = "Ongoing status bar indicator during active calls"
+                setShowBadge(false)
             }
+            manager.createNotificationChannel(ongoingChannel)
         }
     }
 }

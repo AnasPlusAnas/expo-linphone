@@ -6,6 +6,7 @@ import {
   DtmfDigit,
   ExpoLinphoneModuleEvents,
   InitializeOptions,
+  NotificationOptions,
   RegisterOptions,
   RegistrationState,
 } from './ExpoLinphone.types';
@@ -13,6 +14,7 @@ import {
 declare class ExpoLinphoneModule extends NativeModule<ExpoLinphoneModuleEvents> {
   // core
   initialize(options?: InitializeOptions): Promise<CoreInfo>;
+  configureNotifications(options: NotificationOptions): void;
   terminate(): Promise<void>;
   isInitialized(): boolean;
 

@@ -27,10 +27,43 @@ import android.media.AudioManager
 import android.os.Build
 
 
+class NotificationOptionsRecord : Record {
+    @Field
+    val incomingTitle: String? = null
+
+    @Field
+    val ongoingTitle: String? = null
+
+    @Field
+    val answerButtonText: String? = null
+
+    @Field
+    val declineButtonText: String? = null
+
+    @Field
+    val hangupButtonText: String? = null
+
+    @Field
+    val incomingChannelName: String? = null
+
+    @Field
+    val ongoingChannelName: String? = null
+
+    @Field
+    val ringtoneEnabled: Boolean? = null
+
+    @Field
+    val smallIconName: String? = null
+}
+
 class InitializeOptionsRecord : Record {
     @Field
     val debug: Boolean = false
+
+    @Field
+    val notifications: NotificationOptionsRecord? = null
 }
+
 
 class RegisterOptionsRecord : Record {
     @Field
@@ -60,6 +93,23 @@ class ExpoLinphoneModule : Module() {
     private var core: Core? = null
     private val coreLock = Any()
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    private fun applyNotificationOptions(options: NotificationOptionsRecord?) {
+        if (options == null) return
+        val current = LinphoneCallService.config
+        LinphoneCallService.config = current.copy(
+            incomingTitle = options.incomingTitle ?: current.incomingTitle,
+            ongoingTitle = options.ongoingTitle ?: current.ongoingTitle,
+            answerButtonText = options.answerButtonText ?: current.answerButtonText,
+            declineButtonText = options.declineButtonText ?: current.declineButtonText,
+            hangupButtonText = options.hangupButtonText ?: current.hangupButtonText,
+            incomingChannelName = options.incomingChannelName ?: current.incomingChannelName,
+            ongoingChannelName = options.ongoingChannelName ?: current.ongoingChannelName,
+            ringtoneEnabled = options.ringtoneEnabled ?: current.ringtoneEnabled,
+            smallIconName = options.smallIconName ?: current.smallIconName
+        )
+    }
+
 
     companion object {
         @Volatile
@@ -296,6 +346,7 @@ class ExpoLinphoneModule : Module() {
         //region -------- Linphone core lifecycle methods --------
         AsyncFunction("initialize") { options: InitializeOptionsRecord? ->
             activeInstance = this@ExpoLinphoneModule
+            applyNotificationOptions(options?.notifications)
 
             synchronized(coreLock) {
                 core?.let { existingCore ->
@@ -333,6 +384,10 @@ class ExpoLinphoneModule : Module() {
                     "alreadyInitialized" to false
                 )
             }
+        }
+
+        Function("configureNotifications") { options: NotificationOptionsRecord ->
+            applyNotificationOptions(options)
         }
 
         AsyncFunction("terminate") {
