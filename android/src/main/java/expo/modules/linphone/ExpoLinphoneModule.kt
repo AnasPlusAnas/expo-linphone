@@ -351,6 +351,49 @@ class ExpoLinphoneModule : Module() {
             }
         }
 
+        AsyncFunction("sendDtmf") {digit: String ->
+            val normalized = digit.trim()
+            val validDigits = setOf<String>("0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "*", "#")
+
+            if (normalized !in validDigits) {
+                throw CodedException(
+                    "ERR_INVALID_DTMF",
+                    "Invalid DTMF digit '$digit'. Expected a single character: 0-9, *, #",
+                    null
+                )
+            }
+
+            val dtmfChar = normalized[0]
+
+            synchronized(coreLock) {
+                val activeCore = requireCore()
+                val latch = java.util.concurrent.CountDownLatch(1)
+                var callError: CodedException? = null
+
+                mainHandler.post {
+                    val targetCall = activeCore.currentCall ?: activeCore.calls.firstOrNull {
+                        it.state == Call.State.StreamsRunning || it.state == Call.State.Connected
+                    }
+
+                    if (targetCall == null) {
+                        callError = CodedException(
+                            "ERR_NO_ACTIVE_CALL",
+                            "Cannot send DTMF '$dtmfChar': no active call is currently connected.",
+                            null
+                        )
+                    } else {
+                        activeCore.useRfc2833ForDtmf = true
+                        targetCall.sendDtmf(dtmfChar)
+                        activeCore.playDtmf(dtmfChar, 180)
+                    }
+                    latch.countDown()
+                }
+
+                latch.await()
+                callError?.let { throw it }
+            }
+        }
+
 
         OnDestroy {
             synchronized(coreLock) {
