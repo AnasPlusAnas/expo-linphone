@@ -146,8 +146,18 @@ export type NotificationOptions = {
   smallIconName?: string;
 };
 
+export type CallTransferStateEvent = {
+  /** Call-ID of the call leg being transferred */
+  callId: string;
+  /** Remote party SIP URI of the transferred call */
+  remoteAddress: string;
+  /** Current transfer progress state (e.g. "OutgoingProgress", "Connected", "Error") */
+  state: CallState;
+};
+
 export type ExpoLinphoneModuleEvents = {
   onRegistrationStateChanged: (event: RegistrationStateEvent) => void;
   onCallStateChanged: (event: CallStateEvent) => void;
   onConferenceStateChanged: (event: ConferenceStateEvent) => void;
+  onCallTransferStateChanged: (event: CallTransferStateEvent) => void;
 };

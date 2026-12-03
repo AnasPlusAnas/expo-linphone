@@ -44,6 +44,8 @@ declare class ExpoLinphoneModule extends NativeModule<ExpoLinphoneModuleEvents> 
   enterConference(): Promise<void>;
   terminateConference(): Promise<void>;
   getConferenceInfo(): ConferenceInfo | null;
+  transferCall(callId: string, targetSipUri: string): Promise<void>;
+  attendedTransfer(callIdToTransfer: string, targetCallId: string): Promise<void>;
 }
 
 export default requireNativeModule<ExpoLinphoneModule>('ExpoLinphone');

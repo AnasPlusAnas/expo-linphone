@@ -230,7 +230,10 @@ class ExpoLinphoneModule : Module() {
             val callId = getCallId(call)
             val remoteAddress = call.remoteAddress.asStringUriOnly() ?: ""
             val direction = if (call.dir == Call.Dir.Incoming) "Incoming" else "Outgoing"
-            Log.d("ExpoLinphone", "CallListener id=$callId state=${state.name} dir=$direction remote=$remoteAddress msg=$message")
+            Log.d(
+                "ExpoLinphone",
+                "CallListener id=$callId state=${state.name} dir=$direction remote=$remoteAddress msg=$message"
+            )
 
             appContext.reactContext?.let { ctx ->
                 when (state) {
@@ -239,12 +242,14 @@ class ExpoLinphoneModule : Module() {
                         requestCallAudioFocus()
                         LinphoneCallService.start(ctx, callId, remoteAddress, state.name, isIncomingRinging = true)
                     }
+
                     Call.State.OutgoingInit,
                     Call.State.Connected,
                     Call.State.StreamsRunning -> {
                         requestCallAudioFocus()
                         LinphoneCallService.start(ctx, callId, remoteAddress, state.name, isIncomingRinging = false)
                     }
+
                     Call.State.End,
                     Call.State.Released,
                     Call.State.Error -> {
@@ -253,6 +258,7 @@ class ExpoLinphoneModule : Module() {
                             LinphoneCallService.stop(ctx)
                         }
                     }
+
                     else -> {}
                 }
             }
@@ -291,6 +297,24 @@ class ExpoLinphoneModule : Module() {
                     "state" to state.name,
                     "participantCount" to conference.participantCount,
                     "isInConference" to conference.isIn
+                )
+            )
+        }
+
+        override fun onTransferStateChanged(
+            core: Core,
+            transfered: Call,
+            newCallState: Call.State
+        ) {
+            val callId = getCallId(transfered)
+            val remoteAddress = transfered.remoteAddress?.asStringUriOnly() ?: ""
+            Log.d("ExpoLinphone", "TransferListener id=$callId remote=$remoteAddress state=${newCallState.name}")
+            sendEvent(
+                "onCallTransferStateChanged",
+                mapOf(
+                    "callId" to callId,
+                    "remoteAddress" to remoteAddress,
+                    "state" to newCallState.name
                 )
             )
         }
@@ -341,7 +365,12 @@ class ExpoLinphoneModule : Module() {
         Name("ExpoLinphone")
 
         // Declare event names that Kotlin is allowed to emit to JavaScript
-        Events("onRegistrationStateChanged", "onCallStateChanged", "onConferenceStateChanged")
+        Events(
+            "onRegistrationStateChanged",
+            "onCallStateChanged",
+            "onConferenceStateChanged",
+            "onCallTransferStateChanged"
+        )
 
         //region -------- Linphone core lifecycle methods --------
         AsyncFunction("initialize") { options: InitializeOptionsRecord? ->
@@ -881,6 +910,118 @@ class ExpoLinphoneModule : Module() {
             val conference = getActiveConference(activeCore) ?: return@Function null
             return@Function serializeConference(conference)
         }
+
+
+        /**
+         * Sends an unattended SIP REFER message (targetCall.transferTo(destinationAddress)) instructing
+         * the PBX to connect the remote caller directly to targetSipUri (e.g., "6039" or "sip:user@sip.linphone.org"),
+         * and terminates your local leg once the transfer is accepted.
+         */
+        AsyncFunction("transferCall") { callId: String, targetSipUri: String ->
+            synchronized(coreLock) {
+                val activeCore = requireCore()
+                if (targetSipUri.isBlank()) {
+                    throw CodedException("ERR_INVALID_ARGS", "Target SIP URI or extension is required.", null)
+                }
+
+                val latch = CountDownLatch(1)
+                var actionError: CodedException? = null
+
+                mainHandler.post {
+                    val targetCall = findCallById(activeCore, callId)
+                    val destinationAddress = activeCore.interpretUrl(targetSipUri.trim(), false)
+
+                    when {
+                        targetCall == null -> {
+                            actionError =
+                                CodedException("ERR_CALL_NOT_FOUND", "No call found for callId '$callId'.", null)
+                        }
+
+                        destinationAddress == null -> {
+                            actionError = CodedException(
+                                "ERR_INVALID_URI",
+                                "Invalid transfer destination: '$targetSipUri'.",
+                                null
+                            )
+                        }
+
+                        else -> {
+                            val result = targetCall.transferTo(destinationAddress)
+                            if (result != 0) {
+                                actionError = CodedException(
+                                    "ERR_TRANSFER_FAILED",
+                                    "Failed to initiate blind transfer (code $result).",
+                                    null
+                                )
+                            }
+                        }
+                    }
+                    latch.countDown()
+                }
+
+                latch.await()
+                actionError?.let { throw it }
+            }
+        }
+
+        /**
+         * Used when you have two active/paused calls on your phone (e.g., you put Caller A on hold, called Colleague
+         * B to announce the call, and now want to connect Caller A and Colleague B together and drop off).
+         *
+         * Uses callToTransfer.transferToAnother(targetCall)
+         * (which sends a SIP REFER with a Replaces header so the PBX bridges the two legs seamlessly).
+         *
+         */
+        AsyncFunction("attendedTransfer") { callIdToTransfer: String, targetCallId: String ->
+            synchronized(coreLock) {
+                val activeCore = requireCore()
+                if (callIdToTransfer == targetCallId) {
+                    throw CodedException("ERR_INVALID_ARGS", "Cannot transfer a call to itself.", null)
+                }
+
+                val latch = CountDownLatch(1)
+                var actionError: CodedException? = null
+
+                mainHandler.post {
+                    val sourceCall = findCallById(activeCore, callIdToTransfer)
+                    val destinationCall = findCallById(activeCore, targetCallId)
+
+                    when {
+                        sourceCall == null -> {
+                            actionError = CodedException(
+                                "ERR_CALL_NOT_FOUND",
+                                "No call found for callIdToTransfer '$callIdToTransfer'.",
+                                null
+                            )
+                        }
+
+                        destinationCall == null -> {
+                            actionError = CodedException(
+                                "ERR_CALL_NOT_FOUND",
+                                "No call found for targetCallId '$targetCallId'.",
+                                null
+                            )
+                        }
+
+                        else -> {
+                            val result = sourceCall.transferToAnother(destinationCall)
+                            if (result != 0) {
+                                actionError = CodedException(
+                                    "ERR_TRANSFER_FAILED",
+                                    "Failed to initiate attended transfer (code $result).",
+                                    null
+                                )
+                            }
+                        }
+                    }
+                    latch.countDown()
+                }
+
+                latch.await()
+                actionError?.let { throw it }
+            }
+        }
+
         //endregion -------- Linphone conference call --------
 
         OnDestroy {
