@@ -51,7 +51,9 @@ class ExpoLinphoneModule : Module() {
         Events(
             "onRegistrationStateChanged",
             "onCallStateChanged",
-            "onConferenceStateChanged"
+            "onConferenceStateChanged",
+            "onCallTransferStateChanged",
+            "onAudioDevicesChanged"
         )
 
         // Core Lifecycle & Configuration
@@ -119,12 +121,16 @@ class ExpoLinphoneModule : Module() {
             coreManager.resumeCall(callId)
         }
 
-        Function("getCalls") {
-            return@Function coreManager.getCalls()
+        Function("getAvailableAudioDevices") {
+            return@Function coreManager.getAvailableAudioDevices()
         }
 
-        Function("getCurrentCall") {
-            return@Function coreManager.getCurrentCall()
+        AsyncFunction("setAudioDevice") { deviceId: String ->
+            coreManager.setAudioDevice(deviceId)
+        }
+
+        Function("getCallSnapshot") {
+            return@Function coreManager.getCallSnapshot()
         }
 
         // Local Conference Bridging
@@ -148,21 +154,9 @@ class ExpoLinphoneModule : Module() {
             coreManager.terminateConference()
         }
 
-        Function("getConferenceInfo") {
-            return@Function coreManager.getConferenceInfo()
-        }
-
         // Audio Routing & DTMF
         AsyncFunction("setMuted") { muted: Boolean ->
             coreManager.setMuted(muted)
-        }
-
-        Function("isMuted") {
-            return@Function coreManager.isMuted()
-        }
-
-        AsyncFunction("setSpeakerEnabled") { enabled: Boolean ->
-            coreManager.setSpeakerEnabled(enabled)
         }
 
         AsyncFunction("sendDtmf") { digit: String ->

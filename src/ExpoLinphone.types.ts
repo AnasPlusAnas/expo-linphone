@@ -83,19 +83,38 @@ export type CallState =
   | 'EarlyUpdatedByRemote'
   | 'EarlyUpdating';
 
-export type CallInfo = {
+export type CallLeg = {
   /** Unique SIP Call-ID identifying this call leg */
   callId: string;
   /** Remote party SIP URI (e.g. "sip:6039@172.30.103.50") */
   remoteAddress: string;
+  /** Remote caller display name if provided by SIP headers */
+  displayName: string;
   /** Whether this leg is "Incoming" or "Outgoing" */
   direction: CallDirection;
   /** Current Linphone CallState */
   state: CallState;
   /** Elapsed call duration in seconds */
   duration: number;
-  /** True if this leg is currently bridged into a local conference */
+  /** True if this leg is currently active (StreamsRunning / Connected) */
+  isActive: boolean;
+  /** True if this leg is currently on hold (Paused / PausedByRemote) */
+  isPaused: boolean;
+  /** True if this leg is bridged into a local conference */
   isInConference: boolean;
+};
+
+export type CallSnapshot = {
+  /** True when at least one call leg exists */
+  hasCalls: boolean;
+  /** The currently active (unpaused) call leg, or null if all calls are paused/idle */
+  currentCall: CallLeg | null;
+  /** All active, ringing, or paused call legs */
+  calls: CallLeg[];
+  /** Local conference info if a conference is active, otherwise null */
+  conference: ConferenceInfo | null;
+  /** Current microphone mute state */
+  isMuted: boolean;
 };
 
 export type CallStateEvent = {
@@ -165,9 +184,43 @@ export type CallTransferStateEvent = {
   state: CallState;
 };
 
+export type AudioDeviceType =
+  | 'Unknown'
+  | 'Microphone'
+  | 'Earpiece'
+  | 'Speaker'
+  | 'Bluetooth'
+  | 'BluetoothA2DP'
+  | 'Telephony'
+  | 'AuxLine'
+  | 'GenericUsb'
+  | 'Headset'
+  | 'Headphones'
+  | 'HearingAid';
+
+export type AudioDeviceInfo = {
+  /** Unique identifier used when calling setAudioDevice(id) */
+  id: string;
+  /** Human-readable device name (e.g. "Speaker", "Earpiece", "AirPods Pro") */
+  name: string;
+  /** Underlying Android audio driver name (e.g. "AAudio", "OpenSLES") */
+  driverName: string;
+  /** Categorized device hardware type */
+  type: AudioDeviceType;
+  /** True if this device can play call audio (output) */
+  hasOutput: boolean;
+  /** True if this device can capture microphone audio (input) */
+  hasInput: boolean;
+  /** True if this is currently the active output route */
+  isCurrentOutput: boolean;
+  /** True if this is currently the active input route */
+  isCurrentInput: boolean;
+};
+
 export type ExpoLinphoneModuleEvents = {
   onRegistrationStateChanged: (event: RegistrationStateEvent) => void;
   onCallStateChanged: (event: CallStateEvent) => void;
   onConferenceStateChanged: (event: ConferenceStateEvent) => void;
   onCallTransferStateChanged: (event: CallTransferStateEvent) => void;
+  onAudioDevicesChanged: () => void;
 };

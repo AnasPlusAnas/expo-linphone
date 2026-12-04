@@ -13,6 +13,7 @@ import org.linphone.core.Conference
 import org.linphone.core.Core
 import org.linphone.core.CoreListenerStub
 import org.linphone.core.Factory
+import org.linphone.core.LogLevel
 import org.linphone.core.MediaDirection
 import org.linphone.core.RegistrationState
 import org.linphone.core.TransportType
@@ -25,6 +26,15 @@ class LinphoneCoreManager(
 ) {
     @Volatile
     private var core: Core? = null
+
+    @Volatile
+    private var isDebugEnabled: Boolean = false
+
+    private fun logDebug( message: String, tag: String? = "ExpoLinphone") {
+        if (isDebugEnabled) {
+            Log.d(tag, message)
+        }
+    }
 
     @Volatile
     private var activeConference: Conference? = null
@@ -127,7 +137,7 @@ class LinphoneCoreManager(
             newCallState: Call.State
         ) {
             val callId = getCallId(transfered)
-            val remoteAddress = transfered.remoteAddress?.asStringUriOnly() ?: ""
+            val remoteAddress = transfered.remoteAddress.asStringUriOnly() ?: ""
             Log.d("ExpoLinphone", "TransferListener id=$callId remote=$remoteAddress state=${newCallState.name}")
             onEvent(
                 "onCallTransferStateChanged",
@@ -139,6 +149,10 @@ class LinphoneCoreManager(
             )
         }
 
+        override fun onAudioDevicesListUpdated(core: Core) {
+            logDebug("AudioDevicesListUpdated count=${core.extendedAudioDevices.size}")
+            onEvent("onAudioDevicesChanged", emptyMap())
+        }
     }
 
     private fun requireCore(): Core {
@@ -149,23 +163,30 @@ class LinphoneCoreManager(
         )
     }
 
+    private fun getAudioDeviceId(device: AudioDevice): String {
+        return "${device.driverName}:${device.deviceName}:${device.type.name}"
+    }
+
     private fun getCallId(call: Call): String {
-        return call.callLog?.callId?.takeIf { it.isNotBlank() }
-            ?: "${call.remoteAddress?.asStringUriOnly() ?: "unknown"}-${System.identityHashCode(call)}"
+        return call.callLog.callId?.takeIf { it.isNotBlank() }
+            ?: "${call.remoteAddress.asStringUriOnly() ?: "unknown"}-${System.identityHashCode(call)}"
     }
 
     private fun findCallById(activeCore: Core, callId: String): Call? {
         return activeCore.calls.firstOrNull { getCallId(it) == callId }
     }
 
-
-    private fun serializeCall(call: Call): Map<String, Any> {
+    private fun serializeCallLeg(call: Call): Map<String, Any> {
+        val state = call.state
         return mapOf(
             "callId" to getCallId(call),
             "remoteAddress" to (call.remoteAddress?.asStringUriOnly() ?: ""),
+            "displayName" to (call.remoteAddress?.displayName ?: ""),
             "direction" to if (call.dir == Call.Dir.Incoming) "Incoming" else "Outgoing",
-            "state" to call.state.name,
+            "state" to state.name,
             "duration" to call.duration,
+            "isActive" to (state == Call.State.StreamsRunning || state == Call.State.Connected),
+            "isPaused" to (state == Call.State.Paused || state == Call.State.PausedByRemote),
             "isInConference" to (call.conference != null)
         )
     }
@@ -175,6 +196,33 @@ class LinphoneCoreManager(
             "state" to conference.state.name,
             "participantCount" to conference.participantCount,
             "isInConference" to conference.isIn
+        )
+    }
+
+    private fun serializeAudioDevice(activeCore: Core, device: AudioDevice): Map<String, Any> {
+        val currentOut = activeCore.outputAudioDevice
+        val currentIn = activeCore.inputAudioDevice
+        val deviceId = getAudioDeviceId(device)
+
+        return mapOf(
+            "id" to deviceId,
+            "name" to device.deviceName,
+            "driverName" to device.driverName,
+            "type" to device.type.name,
+            "hasOutput" to device.hasCapability(AudioDevice.Capabilities.CapabilityPlay),
+            "hasInput" to device.hasCapability(AudioDevice.Capabilities.CapabilityRecord),
+            "isCurrentOutput" to (currentOut != null && getAudioDeviceId(currentOut) == deviceId),
+            "isCurrentInput" to (currentIn != null && getAudioDeviceId(currentIn) == deviceId)
+        )
+    }
+
+    private fun emptyCallSnapshot(): Map<String, Any?> {
+        return mapOf(
+            "hasCalls" to false,
+            "currentCall" to null,
+            "calls" to emptyList<Map<String, Any>>(),
+            "conference" to null,
+            "isMuted" to false
         )
     }
 
@@ -221,7 +269,12 @@ class LinphoneCoreManager(
 
             val version = runOnMainSync {
                 val factory = Factory.instance()
-                factory.setDebugMode(debug, "ExpoLinphone")
+                factory.enableLogcatLogs(debug)
+                factory.setLoggerDomain("ExpoLinphone")
+                factory.loggingService.setLogLevel(
+                    if (debug) LogLevel.Message else LogLevel.Error
+                )
+                isDebugEnabled = debug
 
                 val newCore = factory.createCore(null, null, context)
                 newCore.addListener(coreListener)
@@ -269,7 +322,6 @@ class LinphoneCoreManager(
     }
 
     fun isInitialized(): Boolean = core != null
-
     fun register(options: RegisterOptionsRecord) {
         synchronized(coreLock) {
             val activeCore = requireCore()
@@ -330,7 +382,6 @@ class LinphoneCoreManager(
             }
         }
     }
-
     fun unregister() {
         synchronized(coreLock) {
             val activeCore = requireCore()
@@ -343,7 +394,6 @@ class LinphoneCoreManager(
             }
         }
     }
-
     fun clearAccounts() {
         synchronized(coreLock) {
             val activeCore = requireCore()
@@ -354,7 +404,6 @@ class LinphoneCoreManager(
             }
         }
     }
-
     fun getRegistrationState(): String {
         return (core?.defaultAccount?.state ?: RegistrationState.None).name
     }
@@ -450,23 +499,32 @@ class LinphoneCoreManager(
             }
         }
     }
-    fun getCalls(): List<Map<String, Any>> {
-        val activeCore = core ?: return emptyList()
-        return activeCore.calls.map { serializeCall(it) }
+    fun getCallSnapshot(): Map<String, Any?> {
+        synchronized(coreLock) {
+            val activeCore = core ?: return emptyCallSnapshot()
+            return runOnMainSync {
+                val legs = activeCore.calls.map { serializeCallLeg(it) }
+                val current = activeCore.currentCall?.let { serializeCallLeg(it) }
+                val conf = getActiveConference(activeCore)?.let { serializeConference(it) }
+
+                mapOf(
+                    "hasCalls" to legs.isNotEmpty(),
+                    "currentCall" to current,
+                    "calls" to legs,
+                    "conference" to conf,
+                    "isMuted" to !activeCore.isMicEnabled
+                )
+            }
+        }
     }
-    fun getCurrentCall(): Map<String, Any>? {
-        val current = core?.currentCall ?: return null
-        return serializeCall(current)
-    }
+
     fun mergeCallsIntoConference() {
         synchronized(coreLock) {
             val activeCore = requireCore()
             runOnMainSync {
                 val callsToMerge = activeCore.calls
                     .filter { call -> call.state in setOf(Call.State.StreamsRunning, Call.State.Paused) }
-                val one = callsToMerge.firstOrNull()
 
-                Log.d("Linphone - CallsToMerge", callsToMerge.toString())
                 if (callsToMerge.size < 2) {
                     throw CodedException(
                         "ERR_INSUFFICIENT_CALLS",
@@ -509,7 +567,6 @@ class LinphoneCoreManager(
             }
         }
     }
-
     fun removeFromConference(callId: String) {
         synchronized(coreLock) {
             val activeCore = requireCore()
@@ -575,16 +632,6 @@ class LinphoneCoreManager(
         }
     }
 
-    fun getConferenceInfo(): Map<String, Any>? {
-        synchronized(coreLock) {
-            val activeCore = core ?: return null
-            return runOnMainSync {
-                val conference = getActiveConference(activeCore) ?: return@runOnMainSync null
-                serializeConference(conference)
-            }
-        }
-    }
-
     private fun getActiveConference(activeCore: Core): Conference? {
         val existing = activeConference ?: activeCore.calls.firstNotNullOfOrNull { it.conference }
         if (existing != null && existing.state == Conference.State.Terminated) {
@@ -601,32 +648,55 @@ class LinphoneCoreManager(
             val activeCore = requireCore()
             runOnMainSync {
                 activeCore.isMicEnabled = !muted
+                logDebug(
+                    "AudioControl setMuted=$muted (isMicEnabled=${activeCore.isMicEnabled})"                )
             }
         }
     }
-    fun isMuted(): Boolean {
-        val activeCore = core ?: return false
-        return !activeCore.isMicEnabled
+    fun getAvailableAudioDevices(): List<Map<String, Any>> {
+        synchronized(coreLock) {
+            val activeCore = core ?: return emptyList()
+            return runOnMainSync {
+                activeCore.audioDevices.map { serializeAudioDevice(activeCore, it) }
+            }
+        }
     }
-    fun setSpeakerEnabled(enabled: Boolean) {
+
+    fun setAudioDevice(deviceId: String) {
         synchronized(coreLock) {
             val activeCore = requireCore()
             runOnMainSync {
-                val targetType = if (enabled) AudioDevice.Type.Speaker else AudioDevice.Type.Earpiece
-                val matchingDevice = activeCore.audioDevices.firstOrNull { it.type == targetType }
-                if (matchingDevice != null) {
+                val matchingDevice = activeCore.extendedAudioDevices.firstOrNull {
+                    getAudioDeviceId(it) == deviceId
+                } ?: throw CodedException(
+                    "ERR_AUDIO_DEVICE_NOT_FOUND",
+                    "No audio device found matching id '$deviceId'.",
+                    null
+                )
+
+                if (matchingDevice.hasCapability(AudioDevice.Capabilities.CapabilityPlay)) {
                     activeCore.outputAudioDevice = matchingDevice
                 }
+                if (matchingDevice.hasCapability(AudioDevice.Capabilities.CapabilityRecord)) {
+                    activeCore.inputAudioDevice = matchingDevice
+                }
+
+                logDebug(
+                    "AudioControl setAudioDevice -> ${matchingDevice.deviceName} (${matchingDevice.type.name}) " +
+                            "[play=${matchingDevice.hasCapability(AudioDevice.Capabilities.CapabilityPlay)}, " +
+                            "record=${matchingDevice.hasCapability(AudioDevice.Capabilities.CapabilityRecord)}]"
+                )
             }
         }
     }
+
     fun sendDtmf(digit: String) {
         val normalized = digit.trim().uppercase()
-        val validDigits = setOf("0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "*", "#", "A", "B", "C", "D")
+        val validDigits = setOf("0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "*", "#")
         if (normalized !in validDigits) {
             throw CodedException(
                 "ERR_INVALID_DTMF",
-                "Invalid DTMF digit '$digit'. Expected a single character: 0-9, *, #, or A-D.",
+                "Invalid DTMF digit '$digit'. Expected a single character: 0-9, *, #",
                 null
             )
         }
