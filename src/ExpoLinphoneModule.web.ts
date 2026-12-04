@@ -1,5 +1,6 @@
-import { NativeModule, requireNativeModule } from 'expo';
+import { NativeModule, registerWebModule } from 'expo';
 import {
+  AudioDeviceInfo,
   CallSnapshot,
   CoreInfo,
   DtmfDigit,
@@ -10,46 +11,89 @@ import {
   RegistrationState,
 } from './ExpoLinphone.types';
 
-declare class ExpoLinphoneModule extends NativeModule<ExpoLinphoneModuleEvents> {
+class ExpoLinphoneModule extends NativeModule<ExpoLinphoneModuleEvents> {
   // Core
-  initialize(options?: InitializeOptions): Promise<CoreInfo>;
-  configureNotifications(options: NotificationOptions): void;
-  terminate(): Promise<void>;
-  isInitialized(): boolean;
-  setCertificateVerification(
-    verifyServerCertificates: boolean,
-    verifyServerCn: boolean
-  ): Promise<void>;
+  async initialize(_options?: InitializeOptions): Promise<CoreInfo> {
+    throw new Error('expo-linphone is not supported on web.');
+  }
+
+  configureNotifications(_options: NotificationOptions): void {}
+
+  async terminate(): Promise<void> {}
+
+  isInitialized(): boolean {
+    return false;
+  }
+
+  async setCertificateVerification(
+    _verifyServerCertificates: boolean,
+    _verifyServerCn: boolean
+  ): Promise<void> {}
 
   // Account
-  register(options: RegisterOptions): Promise<void>;
-  unregister(): Promise<void>;
-  clearAccounts(): Promise<void>;
-  getRegistrationState(): RegistrationState;
+  async register(_options: RegisterOptions): Promise<void> {
+    throw new Error('expo-linphone is not supported on web.');
+  }
+
+  async unregister(): Promise<void> {}
+
+  async clearAccounts(): Promise<void> {}
+
+  getRegistrationState(): RegistrationState {
+    return 'None';
+  }
 
   // Call & Unified Snapshot
-  call(sipUri: string): Promise<void>;
-  answer(callId?: string): Promise<void>;
-  hangup(callId?: string): Promise<void>;
-  pauseCall(callId: string): Promise<void>;
-  resumeCall(callId: string): Promise<void>;
-  getCallSnapshot(): CallSnapshot;
+  async call(_sipUri: string): Promise<void> {
+    throw new Error('expo-linphone is not supported on web.');
+  }
+
+  async answer(_callId?: string): Promise<void> {
+    throw new Error('expo-linphone is not supported on web.');
+  }
+
+  async hangup(_callId?: string): Promise<void> {}
+
+  async pauseCall(_callId: string): Promise<void> {}
+
+  async resumeCall(_callId: string): Promise<void> {}
+
+  getCallSnapshot(): CallSnapshot {
+    return {
+      hasCalls: false,
+      currentCall: null,
+      calls: [],
+      conference: null,
+      isMuted: false,
+    };
+  }
 
   // Audio & DTMF
-  setMuted(muted: boolean): Promise<void>;
-  setSpeakerEnabled(enabled: boolean): Promise<void>;
-  sendDtmf(digit: DtmfDigit): Promise<void>;
+  getAvailableAudioDevices(): AudioDeviceInfo[] {
+    return [];
+  }
+
+  async setAudioDevice(_deviceId: string): Promise<void> {}
+
+  async setMuted(_muted: boolean): Promise<void> {}
+
+  async sendDtmf(_digit: DtmfDigit): Promise<void> {}
 
   // Conference
-  mergeCallsIntoConference(): Promise<void>;
-  removeFromConference(callId: string): Promise<void>;
-  leaveConference(): Promise<void>;
-  enterConference(): Promise<void>;
-  terminateConference(): Promise<void>;
+  async mergeCallsIntoConference(): Promise<void> {}
+
+  async removeFromConference(_callId: string): Promise<void> {}
+
+  async leaveConference(): Promise<void> {}
+
+  async enterConference(): Promise<void> {}
+
+  async terminateConference(): Promise<void> {}
 
   // Transfer
-  transferCall(callId: string, targetSipUri: string): Promise<void>;
-  attendedTransfer(callIdToTransfer: string, targetCallId: string): Promise<void>;
+  async transferCall(_callId: string, _targetSipUri: string): Promise<void> {}
+
+  async attendedTransfer(_callIdToTransfer: string, _targetCallId: string): Promise<void> {}
 }
 
-export default requireNativeModule<ExpoLinphoneModule>('ExpoLinphone');
+export default registerWebModule(ExpoLinphoneModule, 'ExpoLinphone');

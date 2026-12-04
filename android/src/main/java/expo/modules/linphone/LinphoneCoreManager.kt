@@ -657,7 +657,7 @@ class LinphoneCoreManager(
         synchronized(coreLock) {
             val activeCore = core ?: return emptyList()
             return runOnMainSync {
-                activeCore.audioDevices.map { serializeAudioDevice(activeCore, it) }
+                activeCore.extendedAudioDevices.map { serializeAudioDevice(activeCore, it) }
             }
         }
     }
