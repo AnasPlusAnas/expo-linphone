@@ -8,6 +8,16 @@ export type InitializeOptions = {
    * Optional Android call notification branding, localization, and ringtone settings.
    */
   notifications?: NotificationOptions;
+  /**
+   * Optional enable or disable verifyServerCertificates for TLS connections. Default is true (verify certificates).
+   * @default true
+   */
+  verifyServerCertificates?: boolean;
+  /**
+   * Optional enable or disable verifyServerCN for TLS connections. Default is true (verify CN).
+   * @default true
+   */
+  verifyServerCN?: boolean;
 };
 
 export type CoreInfo = {

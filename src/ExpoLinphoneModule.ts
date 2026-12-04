@@ -17,6 +17,10 @@ declare class ExpoLinphoneModule extends NativeModule<ExpoLinphoneModuleEvents> 
   configureNotifications(options: NotificationOptions): void;
   terminate(): Promise<void>;
   isInitialized(): boolean;
+  setCertificateVerification(
+    verifyServerCertificates: boolean,
+    verifyServerCn: boolean
+  ): Promise<void>;
 
   // account
   register(options: RegisterOptions): Promise<void>;
