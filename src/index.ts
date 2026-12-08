@@ -2,3 +2,4 @@
 // and on native platforms to ExpoLinphoneModule.ts
 export { default } from './ExpoLinphoneModule';
 export * from './ExpoLinphone.types';
+export * from './hooks';

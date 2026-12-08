@@ -1,4 +1,5 @@
 import { NativeModule, registerWebModule } from 'expo';
+
 import {
   AudioDeviceInfo,
   CallSnapshot,
@@ -11,10 +12,14 @@ import {
   RegistrationState,
 } from './ExpoLinphone.types';
 
+function unsupportedOnWeb(): never {
+  throw new Error('expo-linphone is not supported on web.');
+}
+
 class ExpoLinphoneModule extends NativeModule<ExpoLinphoneModuleEvents> {
   // Core
   async initialize(_options?: InitializeOptions): Promise<CoreInfo> {
-    throw new Error('expo-linphone is not supported on web.');
+    return unsupportedOnWeb();
   }
 
   configureNotifications(_options: NotificationOptions): void {}
@@ -27,12 +32,14 @@ class ExpoLinphoneModule extends NativeModule<ExpoLinphoneModuleEvents> {
 
   async setCertificateVerification(
     _verifyServerCertificates: boolean,
-    _verifyServerCn: boolean
-  ): Promise<void> {}
+    _verifyServerCN: boolean
+  ): Promise<void> {
+    return unsupportedOnWeb();
+  }
 
   // Account
   async register(_options: RegisterOptions): Promise<void> {
-    throw new Error('expo-linphone is not supported on web.');
+    return unsupportedOnWeb();
   }
 
   async unregister(): Promise<void> {}
@@ -45,20 +52,26 @@ class ExpoLinphoneModule extends NativeModule<ExpoLinphoneModuleEvents> {
 
   // Call & Unified Snapshot
   async call(_sipUri: string): Promise<void> {
-    throw new Error('expo-linphone is not supported on web.');
+    return unsupportedOnWeb();
   }
 
   async answer(_callId?: string): Promise<void> {
-    throw new Error('expo-linphone is not supported on web.');
+    return unsupportedOnWeb();
   }
 
-  async hangup(_callId?: string): Promise<void> {}
+  async hangup(_callId?: string): Promise<void> {
+    return unsupportedOnWeb();
+  }
 
-  async pauseCall(_callId: string): Promise<void> {}
+  async pauseCall(_callId: string): Promise<void> {
+    return unsupportedOnWeb();
+  }
 
-  async resumeCall(_callId: string): Promise<void> {}
+  async resumeCall(_callId: string): Promise<void> {
+    return unsupportedOnWeb();
+  }
 
-  getCallSnapshot(): CallSnapshot {
+  async getCallSnapshot(): Promise<CallSnapshot> {
     return {
       hasCalls: false,
       currentCall: null,
@@ -69,31 +82,51 @@ class ExpoLinphoneModule extends NativeModule<ExpoLinphoneModuleEvents> {
   }
 
   // Audio & DTMF
-  getAvailableAudioDevices(): AudioDeviceInfo[] {
+  async getAvailableAudioDevices(): Promise<AudioDeviceInfo[]> {
     return [];
   }
 
-  async setAudioDevice(_deviceId: string): Promise<void> {}
+  async setAudioDevice(_deviceId: string): Promise<void> {
+    return unsupportedOnWeb();
+  }
 
-  async setMuted(_muted: boolean): Promise<void> {}
+  async setMuted(_muted: boolean): Promise<void> {
+    return unsupportedOnWeb();
+  }
 
-  async sendDtmf(_digit: DtmfDigit): Promise<void> {}
+  async sendDtmf(_digit: DtmfDigit): Promise<void> {
+    return unsupportedOnWeb();
+  }
 
   // Conference
-  async mergeCallsIntoConference(): Promise<void> {}
+  async mergeCallsIntoConference(): Promise<void> {
+    return unsupportedOnWeb();
+  }
 
-  async removeFromConference(_callId: string): Promise<void> {}
+  async removeFromConference(_callId: string): Promise<void> {
+    return unsupportedOnWeb();
+  }
 
-  async leaveConference(): Promise<void> {}
+  async leaveConference(): Promise<void> {
+    return unsupportedOnWeb();
+  }
 
-  async enterConference(): Promise<void> {}
+  async enterConference(): Promise<void> {
+    return unsupportedOnWeb();
+  }
 
-  async terminateConference(): Promise<void> {}
+  async terminateConference(): Promise<void> {
+    return unsupportedOnWeb();
+  }
 
   // Transfer
-  async transferCall(_callId: string, _targetSipUri: string): Promise<void> {}
+  async transferCall(_callId: string, _targetSipUri: string): Promise<void> {
+    return unsupportedOnWeb();
+  }
 
-  async attendedTransfer(_callIdToTransfer: string, _targetCallId: string): Promise<void> {}
+  async attendedTransfer(_callIdToTransfer: string, _targetCallId: string): Promise<void> {
+    return unsupportedOnWeb();
+  }
 }
 
 export default registerWebModule(ExpoLinphoneModule, 'ExpoLinphone');

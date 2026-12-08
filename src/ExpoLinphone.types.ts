@@ -1,3 +1,26 @@
+export type ExpoLinphoneErrorCode =
+  | 'ERR_NOT_INITIALIZED'
+  | 'ERR_NO_CONTEXT'
+  | 'ERR_PERMISSION_DENIED'
+  | 'ERR_INVALID_ARGS'
+  | 'ERR_INVALID_TRANSPORT'
+  | 'ERR_INVALID_URI'
+  | 'ERR_INVALID_DTMF'
+  | 'ERR_CALL_NOT_FOUND'
+  | 'ERR_NO_ACTIVE_CALL'
+  | 'ERR_INSUFFICIENT_CALLS'
+  | 'ERR_CONFERENCE_CREATE_FAILED'
+  | 'ERR_CONFERENCE_ADD_PARTICIPANTS'
+  | 'ERR_NO_CONFERENCE'
+  | 'ERR_PARTICIPANT_NOT_FOUND'
+  | 'ERR_REMOVE_PARTICIPANT_FAILED'
+  | 'ERR_LEAVE_CONFERENCE_FAILED'
+  | 'ERR_ENTER_CONFERENCE_FAILED'
+  | 'ERR_TERMINATE_CONFERENCE_FAILED'
+  | 'ERR_AUDIO_DEVICE_NOT_FOUND'
+  | 'ERR_TRANSFER_FAILED'
+  | 'ERR_FOREGROUND_SERVICE_FAILED';
+
 export type InitializeOptions = {
   /**
    * Enables verbose native Linphone SDK logging in Android Logcat / Xcode console.
@@ -126,6 +149,8 @@ export type CallStateEvent = {
   message: string;
   /** Remote party SIP URI (e.g. "sip:6039@172.30.103.50") */
   remoteAddress: string;
+  /** Remote caller display name if provided by SIP headers */
+  displayName: string;
   /** Whether this is an "Incoming" or "Outgoing" call */
   direction: CallDirection;
 };
@@ -217,10 +242,15 @@ export type AudioDeviceInfo = {
   isCurrentInput: boolean;
 };
 
+export type AudioDevicesChangedEvent = {
+  /** Updated list of audio devices reported by Linphone Core */
+  devices: AudioDeviceInfo[];
+};
+
 export type ExpoLinphoneModuleEvents = {
   onRegistrationStateChanged: (event: RegistrationStateEvent) => void;
   onCallStateChanged: (event: CallStateEvent) => void;
   onConferenceStateChanged: (event: ConferenceStateEvent) => void;
   onCallTransferStateChanged: (event: CallTransferStateEvent) => void;
-  onAudioDevicesChanged: () => void;
+  onAudioDevicesChanged: (event: AudioDevicesChangedEvent) => void;
 };
