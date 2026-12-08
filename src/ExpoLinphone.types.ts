@@ -21,6 +21,68 @@ export type ExpoLinphoneErrorCode =
   | 'ERR_TRANSFER_FAILED'
   | 'ERR_FOREGROUND_SERVICE_FAILED';
 
+export type IceState =
+  | 'NotActivated'
+  | 'Failed'
+  | 'InProgress'
+  | 'HostConnection'
+  | 'ReflexiveConnection'
+  | 'RelayConnection';
+
+export type TurnTransports = {
+  /** Allow UDP transport to the TURN server. */
+  udp?: boolean;
+  /** Allow TCP transport to the TURN server. */
+  tcp?: boolean;
+  /** Allow TLS transport to the TURN server. */
+  tls?: boolean;
+};
+
+export type NatPolicyOptions = {
+  /** Enable ICE (Interactive Connectivity Establishment) for media NAT traversal. @default false */
+  iceEnabled?: boolean;
+  /** Enable STUN server candidate discovery. @default false */
+  stunEnabled?: boolean;
+  /** STUN/TURN server hostname or host:port (e.g. "stun.linphone.org" or "turn.example.com:3478"). */
+  stunServer?: string;
+  /** Username used for STUN/TURN authentication. */
+  stunServerUsername?: string;
+  /** Password for TURN authentication (stored in Core AuthInfo for the given stunServerUsername). */
+  turnPassword?: string;
+  /** Enable TURN relay fallback for symmetric NATs / strict firewalls. @default false */
+  turnEnabled?: boolean;
+  /** Allowed TURN transport protocols. Defaults to `{ udp: true }` when `turnEnabled` is first enabled. */
+  turnTransports?: TurnTransports;
+  /** Optional TURN configuration endpoint URL. */
+  turnConfigurationEndpoint?: string;
+  /** Enable UPnP NAT traversal. @default false */
+  upnpEnabled?: boolean;
+  /** Static public IPv4 NAT address override. */
+  natV4Address?: string;
+  /** Static public IPv6 NAT address override. */
+  natV6Address?: string;
+  /** Force all media streams through a TURN relay. @default false */
+  forcedIceRelay?: boolean;
+};
+
+export type NatPolicyInfo = {
+  iceEnabled: boolean;
+  stunEnabled: boolean;
+  stunServer: string;
+  stunServerUsername: string;
+  turnEnabled: boolean;
+  turnTransports: {
+    udp: boolean;
+    tcp: boolean;
+    tls: boolean;
+  };
+  turnConfigurationEndpoint: string;
+  upnpEnabled: boolean;
+  natV4Address: string;
+  natV6Address: string;
+  forcedIceRelay: boolean;
+};
+
 export type InitializeOptions = {
   /**
    * Enables verbose native Linphone SDK logging in Android Logcat / Xcode console.
@@ -41,6 +103,10 @@ export type InitializeOptions = {
    * @default true
    */
   verifyServerCN?: boolean;
+  /**
+   * Optional Core-level NAT traversal (ICE / STUN / TURN) configuration applied on startup.
+   */
+  natPolicy?: NatPolicyOptions;
 };
 
 export type CoreInfo = {
@@ -69,6 +135,8 @@ export type RegisterOptions = {
   authId?: string;
   /** Optional human-readable caller display name */
   displayName?: string;
+  /** Optional account-specific NAT traversal policy overriding the Core default */
+  natPolicy?: NatPolicyOptions;
 };
 
 export type RegistrationStateEvent = {
@@ -125,6 +193,8 @@ export type CallLeg = {
   isPaused: boolean;
   /** True if this leg is bridged into a local conference */
   isInConference: boolean;
+  /** Current audio ICE connectivity state */
+  iceState?: IceState;
 };
 
 export type CallSnapshot = {

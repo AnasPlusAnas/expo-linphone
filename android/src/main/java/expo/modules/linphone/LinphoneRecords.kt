@@ -32,6 +32,55 @@ class NotificationOptionsRecord : Record {
     val smallIconName: String? = null
 }
 
+class TurnTransportsRecord : Record {
+    @Field
+    val udp: Boolean? = null
+
+    @Field
+    val tcp: Boolean? = null
+
+    @Field
+    val tls: Boolean? = null
+}
+
+class NatPolicyOptionsRecord : Record {
+    @Field
+    val iceEnabled: Boolean? = null
+
+    @Field
+    val stunEnabled: Boolean? = null
+
+    @Field
+    val stunServer: String? = null
+
+    @Field
+    val stunServerUsername: String? = null
+
+    @Field
+    val turnPassword: String? = null
+
+    @Field
+    val turnEnabled: Boolean? = null
+
+    @Field
+    val turnTransports: TurnTransportsRecord? = null
+
+    @Field
+    val turnConfigurationEndpoint: String? = null
+
+    @Field
+    val upnpEnabled: Boolean? = null
+
+    @Field
+    val natV4Address: String? = null
+
+    @Field
+    val natV6Address: String? = null
+
+    @Field
+    val forcedIceRelay: Boolean? = null
+}
+
 class InitializeOptionsRecord : Record {
     @Field
     val debug: Boolean = false
@@ -44,6 +93,9 @@ class InitializeOptionsRecord : Record {
 
     @Field
     val verifyServerCN: Boolean = true
+
+    @Field
+    val natPolicy: NatPolicyOptionsRecord? = null
 }
 
 class RegisterOptionsRecord : Record {
@@ -67,4 +119,7 @@ class RegisterOptionsRecord : Record {
 
     @Field
     val displayName: String? = null
+
+    @Field
+    val natPolicy: NatPolicyOptionsRecord? = null
 }

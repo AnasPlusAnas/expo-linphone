@@ -7,6 +7,8 @@ import {
   DtmfDigit,
   ExpoLinphoneModuleEvents,
   InitializeOptions,
+  NatPolicyInfo,
+  NatPolicyOptions,
   NotificationOptions,
   RegisterOptions,
   RegistrationState,
@@ -27,6 +29,14 @@ declare class ExpoLinphoneModule extends NativeModule<ExpoLinphoneModuleEvents> 
     verifyServerCertificates: boolean,
     verifyServerCN: boolean
   ): Promise<void>;
+
+  // NAT Traversal (ICE / STUN / TURN)
+  /** Configures Core-level ICE, STUN, TURN, UPnP, or static NAT traversal settings. */
+  setNatPolicy(options: NatPolicyOptions): Promise<NatPolicyInfo>;
+  /** Returns the current Core-level NAT traversal configuration. */
+  getNatPolicy(): Promise<NatPolicyInfo>;
+  /** Resets Core-level NAT traversal settings (disables ICE, STUN, TURN, and UPnP). */
+  clearNatPolicy(): Promise<void>;
 
   // Account
   /** Creates and registers a SIP account as the active default account. */

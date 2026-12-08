@@ -7,6 +7,8 @@ import {
   DtmfDigit,
   ExpoLinphoneModuleEvents,
   InitializeOptions,
+  NatPolicyInfo,
+  NatPolicyOptions,
   NotificationOptions,
   RegisterOptions,
   RegistrationState,
@@ -36,6 +38,33 @@ class ExpoLinphoneModule extends NativeModule<ExpoLinphoneModuleEvents> {
   ): Promise<void> {
     return unsupportedOnWeb();
   }
+
+  // NAT Traversal (ICE / STUN / TURN)
+  async setNatPolicy(_options: NatPolicyOptions): Promise<NatPolicyInfo> {
+    return unsupportedOnWeb();
+  }
+
+  async getNatPolicy(): Promise<NatPolicyInfo> {
+    return {
+      iceEnabled: false,
+      stunEnabled: false,
+      stunServer: '',
+      stunServerUsername: '',
+      turnEnabled: false,
+      turnTransports: {
+        udp: false,
+        tcp: false,
+        tls: false,
+      },
+      turnConfigurationEndpoint: '',
+      upnpEnabled: false,
+      natV4Address: '',
+      natV6Address: '',
+      forcedIceRelay: false,
+    };
+  }
+
+  async clearNatPolicy(): Promise<void> {}
 
   // Account
   async register(_options: RegisterOptions): Promise<void> {

@@ -7,6 +7,7 @@ Expo native module wrapping the [Linphone SDK](https://www.linphone.org/) (`org.
 ## Features
 
 - **Core Lifecycle & TLS Configuration:** Initialize/terminate Linphone Core, toggle TLS certificate and Common Name verification at runtime without restarting active calls.
+- **NAT Traversal (ICE / STUN / TURN):** Configure Core-level or per-account ICE, STUN, TURN relays (with UDP/TCP/TLS and TURN auth), UPnP, static NAT IP overrides, and forced TURN relay mode.
 - **SIP Registration:** Register/unregister/clear accounts with `UDP`, `TCP`, or `TLS`, custom port, display name, and Digest `authId`.
 - **Voice Calling & Multi-Leg Snapshot:** Place, answer, hang up, pause, and resume calls with live `CallSnapshot` state.
 - **Foreground Call Notification Service (Android):** Incoming/ongoing call notifications (`Notification.CallStyle` on Android 12+), customizable labels, ringtone, and notification actions (`Answer` / `Decline` / `Hangup`).
@@ -156,6 +157,23 @@ export function PhoneScreen() {
 - `setCertificateVerification(verifyServerCertificates: boolean, verifyServerCN: boolean): Promise<void>`
 - `terminate(): Promise<void>`
 - `isInitialized(): boolean`
+
+### NAT Traversal (ICE / STUN / TURN)
+- `setNatPolicy(options: NatPolicyOptions): Promise<NatPolicyInfo>`
+- `getNatPolicy(): Promise<NatPolicyInfo>`
+- `clearNatPolicy(): Promise<void>`
+
+```ts
+await ExpoLinphone.setNatPolicy({
+  iceEnabled: true,
+  stunEnabled: true,
+  turnEnabled: true,
+  stunServer: 'turn.example.com:3478',
+  stunServerUsername: 'turn-user',
+  turnPassword: 'turn-password',
+  turnTransports: { udp: true, tcp: true },
+});
+```
 
 ### SIP Accounts
 - `register(options: RegisterOptions): Promise<void>`

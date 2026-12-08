@@ -57,7 +57,8 @@ class ExpoLinphoneModule : Module() {
             return@AsyncFunction coreManager.initialize(
                 options?.debug ?: false,
                 options?.verifyServerCertificates ?: true,
-                options?.verifyServerCN ?: true
+                options?.verifyServerCN ?: true,
+                options?.natPolicy
             )
         }.runOnQueue(Queues.MAIN)
 
@@ -67,6 +68,19 @@ class ExpoLinphoneModule : Module() {
 
         AsyncFunction("setCertificateVerification") { verifyServerCertificates: Boolean, verifyServerCN: Boolean ->
             coreManager.setCertificateVerification(verifyServerCertificates, verifyServerCN)
+        }.runOnQueue(Queues.MAIN)
+
+        // NAT Traversal (ICE / STUN / TURN)
+        AsyncFunction("setNatPolicy") { options: NatPolicyOptionsRecord ->
+            return@AsyncFunction coreManager.setNatPolicy(options)
+        }.runOnQueue(Queues.MAIN)
+
+        AsyncFunction("getNatPolicy") {
+            return@AsyncFunction coreManager.getNatPolicy()
+        }.runOnQueue(Queues.MAIN)
+
+        AsyncFunction("clearNatPolicy") {
+            coreManager.clearNatPolicy()
         }.runOnQueue(Queues.MAIN)
 
         AsyncFunction("terminate") {

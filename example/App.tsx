@@ -14,6 +14,7 @@ import AudioCall from './components/AudioCall';
 import Conference from './components/Conference';
 import CoreInit from './components/CoreInit';
 import Dtmf from './components/Dtmf';
+import NatConfig from './components/NatConfig';
 
 export default function App() {
   const [isInitialized, setIsInitialized] = useState(() => ExpoLinphoneModule.isInitialized());
@@ -86,6 +87,8 @@ export default function App() {
         />
 
         <AccountReg isInitialized={isInitialized} appendLog={appendLog} />
+
+        <NatConfig isInitialized={isInitialized} appendLog={appendLog} />
 
         <AudioCall
           isInitialized={isInitialized}

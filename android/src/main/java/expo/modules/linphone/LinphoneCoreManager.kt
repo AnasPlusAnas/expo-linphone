@@ -18,6 +18,7 @@ import org.linphone.core.CoreListenerStub
 import org.linphone.core.Factory
 import org.linphone.core.LogLevel
 import org.linphone.core.MediaDirection
+import org.linphone.core.NatPolicy
 import org.linphone.core.RegistrationState
 import org.linphone.core.TransportType
 import java.util.IdentityHashMap
@@ -270,7 +271,8 @@ class LinphoneCoreManager(
             "duration" to call.duration,
             "isActive" to (state == Call.State.StreamsRunning || state == Call.State.Connected),
             "isPaused" to (state == Call.State.Paused || state == Call.State.PausedByRemote),
-            "isInConference" to (call.conference != null)
+            "isInConference" to (call.conference != null),
+            "iceState" to (call.audioStats?.iceState?.name ?: "NotActivated")
         )
     }
 
@@ -309,10 +311,115 @@ class LinphoneCoreManager(
         )
     }
 
+    private fun applyNatPolicyOptions(
+        activeCore: Core,
+        targetPolicy: NatPolicy,
+        options: NatPolicyOptionsRecord,
+        applyCoreRelayFlag: Boolean
+    ) {
+        options.iceEnabled?.let { targetPolicy.isIceEnabled = it }
+        options.stunEnabled?.let { targetPolicy.isStunEnabled = it }
+        options.turnEnabled?.let { targetPolicy.isTurnEnabled = it }
+        options.upnpEnabled?.let { targetPolicy.isUpnpEnabled = it }
+
+        options.stunServer?.let {
+            targetPolicy.stunServer = it.trim().ifEmpty { null }
+        }
+        options.stunServerUsername?.let {
+            targetPolicy.stunServerUsername = it.trim().ifEmpty { null }
+        }
+        options.turnConfigurationEndpoint?.let {
+            targetPolicy.turnConfigurationEndpoint = it.trim().ifEmpty { null }
+        }
+        options.natV4Address?.let {
+            targetPolicy.natV4Address = it.trim().ifEmpty { null }
+        }
+        options.natV6Address?.let {
+            targetPolicy.natV6Address = it.trim().ifEmpty { null }
+        }
+
+        if (options.turnTransports != null) {
+            options.turnTransports.udp?.let { targetPolicy.isUdpTurnTransportEnabled = it }
+            options.turnTransports.tcp?.let { targetPolicy.isTcpTurnTransportEnabled = it }
+            options.turnTransports.tls?.let { targetPolicy.isTlsTurnTransportEnabled = it }
+        } else if (options.turnEnabled == true &&
+            !targetPolicy.isUdpTurnTransportEnabled &&
+            !targetPolicy.isTcpTurnTransportEnabled &&
+            !targetPolicy.isTlsTurnTransportEnabled
+        ) {
+            targetPolicy.isUdpTurnTransportEnabled = true
+        }
+
+        val needsStunServer = targetPolicy.isStunEnabled || targetPolicy.isTurnEnabled
+        if (needsStunServer &&
+            targetPolicy.stunServer.isNullOrBlank() &&
+            targetPolicy.turnConfigurationEndpoint.isNullOrBlank()
+        ) {
+            throw CodedException(
+                "ERR_INVALID_ARGS",
+                "stunServer (or turnConfigurationEndpoint) is required when STUN or TURN is enabled.",
+                null
+            )
+        }
+
+        val turnPassword = options.turnPassword
+        if (!turnPassword.isNullOrEmpty()) {
+            val turnUsername = targetPolicy.stunServerUsername?.takeIf { it.isNotBlank() }
+                ?: throw CodedException(
+                    "ERR_INVALID_ARGS",
+                    "stunServerUsername is required when turnPassword is provided.",
+                    null
+                )
+            val factory = Factory.instance()
+            activeCore.findAuthInfo(null, turnUsername, null)?.let { existing ->
+                activeCore.removeAuthInfo(existing)
+            }
+            val turnAuth = factory.createAuthInfo(
+                turnUsername,
+                turnUsername,
+                turnPassword,
+                null,
+                null,
+                null,
+                null
+            )
+            activeCore.addAuthInfo(turnAuth)
+        }
+
+        if (applyCoreRelayFlag) {
+            options.forcedIceRelay?.let { activeCore.isForcedIceRelayEnabled = it }
+        }
+
+        if (!targetPolicy.stunServer.isNullOrBlank() && needsStunServer) {
+            targetPolicy.resolveStunServer()
+        }
+    }
+
+    private fun serializeNatPolicy(activeCore: Core, policy: NatPolicy?): Map<String, Any> {
+        return mapOf(
+            "iceEnabled" to (policy?.isIceEnabled ?: false),
+            "stunEnabled" to (policy?.isStunEnabled ?: false),
+            "stunServer" to (policy?.stunServer ?: ""),
+            "stunServerUsername" to (policy?.stunServerUsername ?: ""),
+            "turnEnabled" to (policy?.isTurnEnabled ?: false),
+            "turnTransports" to mapOf(
+                "udp" to (policy?.isUdpTurnTransportEnabled ?: false),
+                "tcp" to (policy?.isTcpTurnTransportEnabled ?: false),
+                "tls" to (policy?.isTlsTurnTransportEnabled ?: false)
+            ),
+            "turnConfigurationEndpoint" to (policy?.turnConfigurationEndpoint ?: ""),
+            "upnpEnabled" to (policy?.isUpnpEnabled ?: false),
+            "natV4Address" to (policy?.natV4Address ?: ""),
+            "natV6Address" to (policy?.natV6Address ?: ""),
+            "forcedIceRelay" to activeCore.isForcedIceRelayEnabled
+        )
+    }
+
     fun initialize(
         debug: Boolean,
         verifyServerCertificates: Boolean = true,
-        verifyServerCN: Boolean = true
+        verifyServerCN: Boolean = true,
+        natPolicy: NatPolicyOptionsRecord? = null
     ): Map<String, Any> {
         core?.let { existingCore ->
             return mapOf(
@@ -339,6 +446,13 @@ class LinphoneCoreManager(
         newCore.verifyServerCertificates(verifyServerCertificates)
         newCore.verifyServerCn(verifyServerCN)
         newCore.isKeepAliveEnabled = true
+
+        if (natPolicy != null) {
+            val policy = newCore.natPolicy ?: newCore.createNatPolicy()
+            applyNatPolicyOptions(newCore, policy, natPolicy, applyCoreRelayFlag = true)
+            newCore.natPolicy = policy
+        }
+
         newCore.start()
 
         core = newCore
@@ -355,6 +469,30 @@ class LinphoneCoreManager(
         logDebug("Updating TLS config: verifyServerCertificates=$verifyServerCertificates verifyServerCN=$verifyServerCN")
         activeCore.verifyServerCertificates(verifyServerCertificates)
         activeCore.verifyServerCn(verifyServerCN)
+    }
+
+    fun setNatPolicy(options: NatPolicyOptionsRecord): Map<String, Any> {
+        val activeCore = requireCore()
+        val policy = activeCore.natPolicy ?: activeCore.createNatPolicy()
+        applyNatPolicyOptions(activeCore, policy, options, applyCoreRelayFlag = true)
+        activeCore.natPolicy = policy
+        logDebug(
+            "NAT policy updated: ice=${policy.isIceEnabled} stun=${policy.isStunEnabled} " +
+                "turn=${policy.isTurnEnabled} server=${policy.stunServer ?: ""} forcedRelay=${activeCore.isForcedIceRelayEnabled}"
+        )
+        return serializeNatPolicy(activeCore, activeCore.natPolicy)
+    }
+
+    fun getNatPolicy(): Map<String, Any> {
+        val activeCore = requireCore()
+        return serializeNatPolicy(activeCore, activeCore.natPolicy)
+    }
+
+    fun clearNatPolicy() {
+        val activeCore = requireCore()
+        activeCore.natPolicy?.clear()
+        activeCore.isForcedIceRelayEnabled = false
+        logDebug("NAT policy cleared")
     }
 
     fun terminate() {
@@ -442,6 +580,12 @@ class LinphoneCoreManager(
         accountParams.identityAddress = identityAddress
         accountParams.serverAddress = serverAddress
         accountParams.isRegisterEnabled = true
+
+        if (options.natPolicy != null) {
+            val accountNatPolicy = activeCore.createNatPolicy()
+            applyNatPolicyOptions(activeCore, accountNatPolicy, options.natPolicy, applyCoreRelayFlag = false)
+            accountParams.natPolicy = accountNatPolicy
+        }
 
         val account = activeCore.createAccount(accountParams)
         account.addListener(accountListener)

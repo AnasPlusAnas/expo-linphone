@@ -131,6 +131,7 @@ const AudioCall = ({ isInitialized, appendLog, snapshot, refreshSnapshot }: Audi
         <View key={c.callId} style={styles.legCard}>
           <Text style={styles.badge}>
             [{c.direction}] {c.displayName || c.remoteAddress} — {c.state}{' '}
+            {c.iceState && c.iceState !== 'NotActivated' ? `[ICE: ${c.iceState}] ` : ''}
             {c.isInConference ? '(In Conf)' : ''}
           </Text>
           <View style={styles.row}>
