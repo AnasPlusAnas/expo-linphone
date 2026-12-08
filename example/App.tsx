@@ -1,74 +1,62 @@
-import { useEffect, useState } from 'react';
-import { ScrollView, StyleSheet, Text } from 'react-native';
+import { useCallback, useEffect, useState } from 'react';
+import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { StatusBar } from 'expo-status-bar';
 import ExpoLinphoneModule, {
-  CallSnapshot,
   CallStateEvent,
-  CallTransferStateEvent,
   ConferenceStateEvent,
-  RegistrationStateEvent,
+  useCallSnapshot,
+  useRegistrationState,
 } from 'expo-linphone';
+
 import AccountReg from './components/AccountReg';
-import CoreInit from './components/CoreInit';
 import AudioCall from './components/AudioCall';
 import Conference from './components/Conference';
+import CoreInit from './components/CoreInit';
 import Dtmf from './components/Dtmf';
 
 export default function App() {
-  const [regStatus, setRegStatus] = useState('None');
-  const [callStatus, setCallStatus] = useState('Idle');
-  const [snapshot, setSnapshot] = useState<CallSnapshot>(() =>
-    ExpoLinphoneModule.getCallSnapshot()
-  );
+  const [isInitialized, setIsInitialized] = useState(() => ExpoLinphoneModule.isInitialized());
+  const { state: regStatus } = useRegistrationState();
+  const { snapshot, refresh: refreshSnapshot } = useCallSnapshot();
   const [eventLog, setEventLog] = useState<string[]>([]);
 
-  const appendLog = (line: string) => {
-    console.log(`[${new Date().toLocaleTimeString()}] ${line}`);
-    setEventLog((prev) => [`[${new Date().toLocaleTimeString()}] ${line}`, ...prev]);
-  };
-
-  const refreshSnapshot = () => {
-    console.log('PREV CALL SNAPSHOT:', JSON.stringify(snapshot, null, 2));
-    const next = ExpoLinphoneModule.getCallSnapshot();
-    setSnapshot(next);
-    console.log('NEXT CALL SNAPSHOT:', JSON.stringify(next, null, 2));
-    return next;
-  };
+  const appendLog = useCallback((line: string) => {
+    setEventLog((prev) => [`[${new Date().toLocaleTimeString()}] ${line}`, ...prev.slice(0, 49)]);
+  }, []);
 
   useEffect(() => {
-    const regSub = ExpoLinphoneModule.addListener(
-      'onRegistrationStateChanged',
-      (event: RegistrationStateEvent) => {
-        setRegStatus(`${event.state} (${event.message})`);
-        appendLog(`REG ${event.identity} -> ${event.state}: ${event.message}`);
-      }
-    );
+    ExpoLinphoneModule.getCallSnapshot().then((call) => {
+      // console.log(JSON.stringify(call, null, 2));
+    });
+  }, [ExpoLinphoneModule.getCallSnapshot()]);
+
+  useEffect(() => {
+    const regSub = ExpoLinphoneModule.addListener('onRegistrationStateChanged', (event) => {
+      appendLog(`Registration: ${event.state} (${event.message})`);
+    });
 
     const callSub = ExpoLinphoneModule.addListener(
       'onCallStateChanged',
       (event: CallStateEvent) => {
-        setCallStatus(`${event.direction} | ${event.state} (${event.remoteAddress})`);
-        appendLog(`CALL [${event.callId.slice(0, 8)}] ${event.remoteAddress} -> ${event.state}`);
-        refreshSnapshot();
+        appendLog(
+          `Call [${event.direction}] ${event.displayName || event.remoteAddress}: ${event.state} (${event.message})`
+        );
       }
     );
 
     const confSub = ExpoLinphoneModule.addListener(
       'onConferenceStateChanged',
       (event: ConferenceStateEvent) => {
-        const next = refreshSnapshot();
         appendLog(
-          `CONF -> ${event.state} (participants: ${event.participantCount}, inConf: ${event.isInConference}, calls: ${next.calls.length})`
+          `Conference: ${event.state} (participants=${event.participantCount}, in=${event.isInConference})`
         );
       }
     );
 
-    const transferSub = ExpoLinphoneModule.addListener(
-      'onCallTransferStateChanged',
-      (event: CallTransferStateEvent) => {
-        appendLog(`TRANSFER [${event.callId.slice(0, 8)}] ${event.remoteAddress} -> ${event.state}`);
-        refreshSnapshot();
-      }
-    );
+    const transferSub = ExpoLinphoneModule.addListener('onCallTransferStateChanged', (event) => {
+      appendLog(`Transfer ${event.remoteAddress}: ${event.state}`);
+    });
 
     return () => {
       regSub.remove();
@@ -76,46 +64,62 @@ export default function App() {
       confSub.remove();
       transferSub.remove();
     };
-  }, []);
+  }, [appendLog]);
+
+  const callStatus = snapshot.currentCall
+    ? `${snapshot.currentCall.state} (${snapshot.currentCall.displayName || snapshot.currentCall.remoteAddress})`
+    : snapshot.hasCalls
+      ? `${snapshot.calls.length} paused call(s)`
+      : 'Idle';
 
   return (
-    <ScrollView contentContainerStyle={styles.container}>
-      <CoreInit
-        regStatus={regStatus}
-        callStatus={callStatus}
-        setRegStatus={setRegStatus}
-        setCallStatus={setCallStatus}
-        refreshSnapshot={refreshSnapshot}
-      />
+    <SafeAreaView style={styles.safeArea}>
+      <StatusBar style="dark" />
+      <ScrollView contentContainerStyle={styles.container}>
+        <CoreInit
+          isInitialized={isInitialized}
+          setIsInitialized={setIsInitialized}
+          regStatus={regStatus}
+          callStatus={callStatus}
+          refreshSnapshot={refreshSnapshot}
+          appendLog={appendLog}
+        />
 
-      <AccountReg setRegStatus={setRegStatus} />
+        <AccountReg isInitialized={isInitialized} appendLog={appendLog} />
 
-      <AudioCall
-        appendLog={appendLog}
-        snapshot={snapshot}
-        refreshSnapshot={refreshSnapshot}
-      />
+        <AudioCall
+          isInitialized={isInitialized}
+          appendLog={appendLog}
+          snapshot={snapshot}
+          refreshSnapshot={refreshSnapshot}
+        />
 
-      <Conference
-        appendLog={appendLog}
-        conference={snapshot.conference}
-        refreshSnapshot={refreshSnapshot}
-      />
+        <Conference
+          isInitialized={isInitialized}
+          appendLog={appendLog}
+          conference={snapshot.conference}
+          refreshSnapshot={refreshSnapshot}
+        />
 
-      <Dtmf appendLog={appendLog} />
+        <Dtmf isInitialized={isInitialized} appendLog={appendLog} />
 
-      <Text style={styles.section}>Event Log:</Text>
-      {eventLog.map((line, i) => (
-        <Text key={i} style={styles.logLine}>
-          {line}
-        </Text>
-      ))}
-    </ScrollView>
+        <View style={styles.logBox}>
+          <Text style={styles.section}>6. Event Log</Text>
+          {eventLog.map((line, index) => (
+            <Text key={index} style={styles.logLine}>
+              {line}
+            </Text>
+          ))}
+        </View>
+      </ScrollView>
+    </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { padding: 24, paddingTop: 54, gap: 8 },
+  safeArea: { flex: 1, backgroundColor: '#fff' },
+  container: { padding: 20, gap: 8 },
   section: { fontSize: 16, fontWeight: '700', marginTop: 10 },
+  logBox: { marginTop: 12, paddingTop: 8, borderTopWidth: 1, borderTopColor: '#ddd', gap: 4 },
   logLine: { fontSize: 12, color: '#444', fontFamily: 'monospace' },
 });

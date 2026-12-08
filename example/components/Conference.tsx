@@ -1,13 +1,20 @@
+import React from 'react';
 import { Button, StyleSheet, Text, View } from 'react-native';
 import ExpoLinphoneModule, { ConferenceInfo } from 'expo-linphone';
 
 type ConferenceProps = {
+  isInitialized: boolean;
   appendLog: (line: string) => void;
   conference: ConferenceInfo | null;
-  refreshSnapshot: () => void;
+  refreshSnapshot: () => Promise<void>;
 };
 
-const Conference = ({ appendLog, conference, refreshSnapshot }: ConferenceProps) => {
+const Conference = ({
+  isInitialized,
+  appendLog,
+  conference,
+  refreshSnapshot,
+}: ConferenceProps) => {
   return (
     <>
       <Text style={styles.section}>
@@ -18,6 +25,7 @@ const Conference = ({ appendLog, conference, refreshSnapshot }: ConferenceProps)
         <Button
           title="Merge Calls"
           color="#8e44ad"
+          disabled={!isInitialized}
           onPress={async () => {
             try {
               await ExpoLinphoneModule.mergeCallsIntoConference();
@@ -29,6 +37,7 @@ const Conference = ({ appendLog, conference, refreshSnapshot }: ConferenceProps)
 
         <Button
           title={conference?.isInConference ? 'Leave Conf' : 'Enter Conf'}
+          disabled={!isInitialized || !conference}
           onPress={async () => {
             try {
               if (conference?.isInConference) {
@@ -36,9 +45,9 @@ const Conference = ({ appendLog, conference, refreshSnapshot }: ConferenceProps)
               } else {
                 await ExpoLinphoneModule.enterConference();
               }
-              refreshSnapshot();
+              await refreshSnapshot();
             } catch (e: any) {
-              appendLog(`Conf Toggle Error: ${e.message}`);
+              appendLog(`Conf Toggle Error [${e.code ?? 'ERR'}]: ${e.message}`);
             }
           }}
         />
@@ -46,12 +55,13 @@ const Conference = ({ appendLog, conference, refreshSnapshot }: ConferenceProps)
         <Button
           title="End Conf"
           color="#c0392b"
+          disabled={!isInitialized || !conference}
           onPress={async () => {
             try {
               await ExpoLinphoneModule.terminateConference();
-              refreshSnapshot();
+              await refreshSnapshot();
             } catch (e: any) {
-              appendLog(`End Conf Error: ${e.message}`);
+              appendLog(`End Conf Error [${e.code ?? 'ERR'}]: ${e.message}`);
             }
           }}
         />

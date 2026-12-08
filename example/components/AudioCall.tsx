@@ -1,3 +1,4 @@
+import React, { useEffect, useState } from 'react';
 import {
   Button,
   Permission,
@@ -8,41 +9,32 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import React from 'react';
-import ExpoLinphoneModule, { AudioDeviceInfo, CallSnapshot } from 'expo-linphone';
+import ExpoLinphoneModule, { CallSnapshot, useAudioDevices } from 'expo-linphone';
 
 type AudioCallProps = {
+  isInitialized: boolean;
   appendLog: (line: string) => void;
   snapshot: CallSnapshot;
-  refreshSnapshot: () => void;
+  refreshSnapshot: () => Promise<void>;
 };
 
-const AudioCall = ({
-  appendLog,
-  snapshot,
-  refreshSnapshot
-}: AudioCallProps) => {
-  const [dialTarget, setDialTarget] = React.useState('');
+const AudioCall = ({ isInitialized, appendLog, snapshot, refreshSnapshot }: AudioCallProps) => {
+  const [dialTarget, setDialTarget] = useState('');
   const { calls, isMuted } = snapshot;
-  const [devices, setDevices] = React.useState<AudioDeviceInfo[]>([]);
+  const { devices, refresh: refreshDevices } = useAudioDevices();
 
-  const refreshDevices = () => {
-    if (ExpoLinphoneModule.isInitialized()) {
-      setDevices(ExpoLinphoneModule.getAvailableAudioDevices());
+  useEffect(() => {
+    if (isInitialized) {
+      refreshDevices().catch(() => {});
     }
-  };
+  }, [isInitialized, refreshDevices]);
 
-  React.useEffect(() => {
-    console.log('AudioCall: Refreshing audio devices...');
-    refreshDevices();
-    const sub = ExpoLinphoneModule.addListener('onAudioDevicesChanged', refreshDevices);
-    return () => sub.remove();
-  }, [ExpoLinphoneModule.isInitialized()]);
-
-
-  const ensureMicPermission = async (): Promise<boolean> => {
+  const ensureCallPermissions = async (): Promise<boolean> => {
     if (Platform.OS !== 'android') return true;
     const permissions: Permission[] = [PermissionsAndroid.PERMISSIONS.RECORD_AUDIO];
+    if (Platform.Version >= 31) {
+      permissions.push(PermissionsAndroid.PERMISSIONS.BLUETOOTH_CONNECT);
+    }
     if (Platform.Version >= 33) {
       permissions.push(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS);
     }
@@ -51,7 +43,7 @@ const AudioCall = ({
   };
 
   const handleCall = async () => {
-    const hasMic = await ensureMicPermission();
+    const hasMic = await ensureCallPermissions();
     if (!hasMic) {
       appendLog('Microphone permission denied');
       return;
@@ -59,12 +51,12 @@ const AudioCall = ({
     try {
       await ExpoLinphoneModule.call(dialTarget.trim());
     } catch (e: any) {
-      appendLog(`Call Error: ${e.message}`);
+      appendLog(`Call Error [${e.code ?? 'ERR'}]: ${e.message}`);
     }
   };
 
   const handleAnswer = async (callId?: string) => {
-    const hasMic = await ensureMicPermission();
+    const hasMic = await ensureCallPermissions();
     if (!hasMic) {
       appendLog('Microphone permission denied');
       return;
@@ -72,7 +64,7 @@ const AudioCall = ({
     try {
       await ExpoLinphoneModule.answer(callId);
     } catch (e: any) {
-      appendLog(`Answer Error: ${e.message}`);
+      appendLog(`Answer Error [${e.code ?? 'ERR'}]: ${e.message}`);
     }
   };
 
@@ -80,13 +72,17 @@ const AudioCall = ({
     try {
       await ExpoLinphoneModule.hangup(callId);
     } catch (e: any) {
-      appendLog(`Hangup Error: ${e.message}`);
+      appendLog(`Hangup Error [${e.code ?? 'ERR'}]: ${e.message}`);
     }
   };
 
   const toggleMute = async () => {
-    await ExpoLinphoneModule.setMuted(!isMuted);
-    refreshSnapshot();
+    try {
+      await ExpoLinphoneModule.setMuted(!isMuted);
+      await refreshSnapshot();
+    } catch (e: any) {
+      appendLog(`Mute Error [${e.code ?? 'ERR'}]: ${e.message}`);
+    }
   };
 
   return (
@@ -94,45 +90,48 @@ const AudioCall = ({
       <Text style={styles.section}>2. Audio Call</Text>
       <TextInput
         style={styles.input}
-        placeholder="Extension or SIP URI (e.g. 6039 or sip:anasplusanas@sip.linphone.org)"
+        placeholder="Extension or SIP URI (e.g. 1002 or sip:1002@sip.example.org)"
         autoCapitalize="none"
         value={dialTarget}
         onChangeText={setDialTarget}
       />
 
       <View style={styles.row}>
-        <Button title="Call" color="#27ae60" onPress={handleCall} />
-        <Button title="Answer" color="#2980b9" onPress={() => handleAnswer()} />
-        <Button title="Hangup" color="#c0392b" onPress={() => handleHangup()} />
+        <Button title="Call" color="#27ae60" disabled={!isInitialized} onPress={handleCall} />
+        <Button title="Answer" color="#2980b9" disabled={!isInitialized} onPress={() => handleAnswer()} />
+        <Button title="Hangup" color="#c0392b" disabled={!isInitialized} onPress={() => handleHangup()} />
       </View>
       <View style={styles.row}>
-        <Button title={isMuted ? 'Unmute' : 'Mute'} onPress={toggleMute} />
+        <Button
+          title={isMuted ? 'Unmute' : 'Mute'}
+          disabled={!isInitialized}
+          onPress={toggleMute}
+        />
       </View>
 
+      <Text style={styles.section}>Audio Output Route</Text>
       <View style={styles.row}>
-        <Text style={styles.section}>Audio Output Route</Text>
-        <View style={styles.row}>
-          {devices
-            .filter((d) => d.hasOutput)
-            .map((d) => (
-              <Button
-                key={d.id}
-                title={d.isCurrentOutput ? `[${d.name} (${d.type})]` : `${d.name} (${d.type})`}
-                color={d.isCurrentOutput ? '#27ae60' : '#7f8c8d'}
-                onPress={async () => {
-                  await ExpoLinphoneModule.setAudioDevice(d.id);
-                  refreshDevices();
-                }}
-              />
-            ))}
-        </View>
+        {devices
+          .filter((d) => d.hasOutput)
+          .map((d) => (
+            <Button
+              key={d.id}
+              title={d.isCurrentOutput ? `[${d.name} (${d.type})]` : `${d.name} (${d.type})`}
+              color={d.isCurrentOutput ? '#27ae60' : '#7f8c8d'}
+              onPress={async () => {
+                await ExpoLinphoneModule.setAudioDevice(d.id);
+                await refreshDevices();
+              }}
+            />
+          ))}
       </View>
 
       <Text style={styles.section}>3. Active Call Legs ({calls.length})</Text>
       {calls.map((c) => (
         <View key={c.callId} style={styles.legCard}>
           <Text style={styles.badge}>
-            [{c.direction}] {c.remoteAddress} — {c.state} {c.isInConference ? '(In Conf)' : ''}
+            [{c.direction}] {c.displayName || c.remoteAddress} — {c.state}{' '}
+            {c.isInConference ? '(In Conf)' : ''}
           </Text>
           <View style={styles.row}>
             {c.state === 'IncomingReceived' && (

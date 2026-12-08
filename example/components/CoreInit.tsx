@@ -1,21 +1,23 @@
+import React, { useState } from 'react';
 import { Button, StyleSheet, Text, View } from 'react-native';
-import React, { useEffect, useState } from 'react';
-import ExpoLinphoneModule from 'expo-linphone';
+import ExpoLinphoneModule, { RegistrationState } from 'expo-linphone';
 
 type CoreInitProps = {
-  regStatus: string;
+  isInitialized: boolean;
+  setIsInitialized: (initialized: boolean) => void;
+  regStatus: RegistrationState;
   callStatus: string;
-  setRegStatus: (status: string) => void;
-  setCallStatus: (status: string) => void;
-  refreshSnapshot: () => void;
+  refreshSnapshot: () => Promise<void>;
+  appendLog: (line: string) => void;
 };
 
 const CoreInit = ({
+  isInitialized,
+  setIsInitialized,
   regStatus,
   callStatus,
-  setRegStatus,
-  setCallStatus,
   refreshSnapshot,
+  appendLog,
 }: CoreInitProps) => {
   const [coreStatus, setCoreStatus] = useState('Not initialized');
   const [verifyServerCertificates, setVerifyServerCertificates] = useState(true);
@@ -26,75 +28,74 @@ const CoreInit = ({
       const info = await ExpoLinphoneModule.initialize({
         debug: true,
         notifications: {
-          incomingTitle: 'Incoming BIG BOY Call',
-          ongoingTitle: 'Office Line',
+          incomingTitle: 'Incoming SIP Call',
+          ongoingTitle: 'SIP Voice Call',
           ringtoneEnabled: true,
         },
         verifyServerCertificates,
         verifyServerCN,
       });
+      setIsInitialized(true);
       setCoreStatus(`Initialized (v${info.version})`);
-      refreshSnapshot();
+      appendLog(`Core initialized (v${info.version}, alreadyInitialized=${info.alreadyInitialized})`);
+      await refreshSnapshot();
     } catch (e: any) {
       setCoreStatus(`Init Error: ${e.message}`);
+      appendLog(`Init Error [${e.code ?? 'ERR'}]: ${e.message}`);
     }
   };
 
-  useEffect(() => {
+  const handleToggleCerts = async (nextVerifyCerts: boolean, nextVerifyCN: boolean) => {
+    setVerifyServerCertificates(nextVerifyCerts);
+    setVerifyServerCN(nextVerifyCN);
     if (!ExpoLinphoneModule.isInitialized()) return;
 
-    const updateCerts = async () => {
-      try {
-        await ExpoLinphoneModule.setCertificateVerification(
-          verifyServerCertificates,
-          verifyServerCN
-        );
-        setCoreStatus('Certificate verification updated');
-      } catch (e: any) {
-        setCoreStatus(`Verify Error: ${e.message}`);
-      }
-    };
-
-    updateCerts();
-  }, [verifyServerCertificates, verifyServerCN]);
+    try {
+      await ExpoLinphoneModule.setCertificateVerification(nextVerifyCerts, nextVerifyCN);
+      appendLog(`TLS verification updated (certs=${nextVerifyCerts}, cn=${nextVerifyCN})`);
+    } catch (e: any) {
+      appendLog(`TLS Update Error [${e.code ?? 'ERR'}]: ${e.message}`);
+    }
+  };
 
   return (
     <>
-      <Text style={styles.title}>Expo Linphone</Text>
+      <Text style={styles.title}>Expo Linphone Example</Text>
       <Text style={styles.badge}>Core: {coreStatus}</Text>
       <Text style={styles.badge}>Registration: {regStatus}</Text>
       <Text style={styles.badge}>Call: {callStatus}</Text>
 
       <View style={styles.row}>
-        <Button title="Init Core" onPress={handleInit} />
+        <Button title="Init Core" onPress={handleInit} disabled={isInitialized} />
         <Button
           title="Terminate"
           color="#c0392b"
+          disabled={!isInitialized}
           onPress={async () => {
             await ExpoLinphoneModule.terminate();
+            setIsInitialized(false);
             setCoreStatus('Terminated');
-            setRegStatus('None');
-            setCallStatus('Idle');
-            refreshSnapshot();
+            appendLog('Core terminated');
+            await refreshSnapshot();
           }}
         />
       </View>
 
       <View style={styles.row}>
         <View style={styles.toggleRow}>
-          <Text>Verify Server Certificates</Text>
+          <Text>Verify Certs</Text>
           <Button
             title={verifyServerCertificates ? 'ON' : 'OFF'}
             color={verifyServerCertificates ? '#27ae60' : '#c0392b'}
-            onPress={() => setVerifyServerCertificates((prev) => !prev)}
+            onPress={() => handleToggleCerts(!verifyServerCertificates, verifyServerCN)}
           />
         </View>
         <View style={styles.toggleRow}>
-          <Text>Verify Server CN</Text>
+          <Text>Verify CN</Text>
           <Button
             title={verifyServerCN ? 'ON' : 'OFF'}
             color={verifyServerCN ? '#27ae60' : '#c0392b'}
-            onPress={() => setVerifyServerCN((prev) => !prev)}
+            onPress={() => handleToggleCerts(verifyServerCertificates, !verifyServerCN)}
           />
         </View>
       </View>

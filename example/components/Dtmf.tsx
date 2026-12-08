@@ -1,15 +1,13 @@
-import { Button, StyleSheet, Text, View } from 'react-native'
-import React from 'react'
-import { DtmfDigit } from 'expo-linphone';
-import ExpoLinphoneModule from 'expo-linphone/ExpoLinphoneModule';
+import React from 'react';
+import { Button, StyleSheet, Text, View } from 'react-native';
+import ExpoLinphoneModule, { DtmfDigit } from 'expo-linphone';
 
-const Dtmf = (
-  { appendLog }:
-    {
-      appendLog: (line: string) => void;
-    }
-) => {
+type DtmfProps = {
+  isInitialized: boolean;
+  appendLog: (line: string) => void;
+};
 
+const Dtmf = ({ isInitialized, appendLog }: DtmfProps) => {
   const dtmfRows: DtmfDigit[][] = [
     ['1', '2', '3'],
     ['4', '5', '6'],
@@ -32,16 +30,20 @@ const Dtmf = (
       {dtmfRows.map((row, rowIndex) => (
         <View key={rowIndex} style={styles.row}>
           {row.map((digit) => (
-            <Button key={digit} title={`  ${digit}  `} onPress={() => handleDtmf(digit)} />
+            <Button
+              key={digit}
+              title={`  ${digit}  `}
+              disabled={!isInitialized}
+              onPress={() => handleDtmf(digit)}
+            />
           ))}
         </View>
       ))}
     </>
-  )
-}
+  );
+};
 
-export default Dtmf
-
+export default Dtmf;
 
 const styles = StyleSheet.create({
   section: { fontSize: 16, fontWeight: '700', marginTop: 10 },
