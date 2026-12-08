@@ -1,16 +1,25 @@
 {
   "name": "expo-linphone",
   "version": "0.1.0",
-  "description": "Expo native module wrapping the Linphone SDK for SIP registration and voice/video calling",
+  "description": "Expo native module wrapping the Linphone SDK for SIP registration and voice calling",
   "main": "build/index.js",
   "types": "build/index.d.ts",
   "files": [
     "android",
+    "!android/.idea/**",
+    "!android/local.properties",
+    "!android/build/**",
+    "!android/.gradle/**",
+    "!android/src/androidTest/**",
+    "!android/src/test/**",
     "app.plugin.js",
     "build",
     "expo-module.config.json",
-    "ios",
+    "plugin/build",
+    "plugin/src",
     "src",
+    "!**/__tests__/**",
+    "!**/__mocks__/**",
     "CHANGELOG.md",
     "LICENSE",
     "README.md"
@@ -18,7 +27,7 @@
   "scripts": {
     "build": "node internal/module_scripts/build.js",
     "clean": "node internal/module_scripts/clean.js",
-    "lint": "eslint src/",
+    "lint": "eslint src/ plugin/src/",
     "test": "node internal/module_scripts/test.js",
     "prepare": "node internal/module_scripts/prepare.js",
     "open:ios": "node internal/module_scripts/open-ios.js",
@@ -27,16 +36,23 @@
   "keywords": [
     "react-native",
     "expo",
+    "expo-module",
     "expo-linphone",
-    "ExpoLinphone"
+    "linphone",
+    "sip",
+    "voip",
+    "calling"
   ],
-  "repository": "https://github.com",
-  "bugs": {
-    "url": "https://github.com/issues"
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/AnasPlusAnas/expo-linphone.git"
   },
-  "author": "ANAS <anas.anas@pccw.com> (https://github.com/AnasPlusAnas)",
+  "bugs": {
+    "url": "https://github.com/AnasPlusAnas/expo-linphone/issues"
+  },
+  "author": "Anas <anasplusanas1@gmail.com> (https://github.com/AnasPlusAnas)",
   "license": "MIT",
-  "homepage": "https://github.com#readme",
+  "homepage": "https://github.com/AnasPlusAnas/expo-linphone#readme",
   "dependencies": {},
   "devDependencies": {
     "@babel/core": "^7.26.0",
@@ -57,12 +73,13 @@
   "jest": {
     "preset": "jest-expo",
     "roots": [
-      "<rootDir>/src"
+      "<rootDir>/src",
+      "<rootDir>/plugin/src"
     ]
   },
   "peerDependencies": {
-    "expo": "*",
-    "react": "*",
-    "react-native": "*"
+    "expo": ">=53.0.0",
+    "react": ">=19.0.0",
+    "react-native": ">=0.79.0"
   }
 }
