@@ -1,14 +1,12 @@
 package expo.modules.linphone
 
+import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 
 class ExpoLinphoneModule : Module() {
-    private val audioFocusManager = LinphoneAudioFocusManager { appContext.reactContext }
-
     private val coreManager = LinphoneCoreManager(
         contextProvider = { appContext.reactContext },
-        audioFocusManager = audioFocusManager,
         onEvent = { eventName, payload -> sendEvent(eventName, payload) }
     )
 
@@ -17,15 +15,11 @@ class ExpoLinphoneModule : Module() {
         private var activeInstance: ExpoLinphoneModule? = null
 
         fun handleNotificationAnswer(callId: String?) {
-            try {
-                activeInstance?.coreManager?.answer(callId)
-            } catch (_: Exception) {}
+            activeInstance?.coreManager?.answerFromNotification(callId)
         }
 
         fun handleNotificationDecline(callId: String?) {
-            try {
-                activeInstance?.coreManager?.hangup(callId)
-            } catch (_: Exception) {}
+            activeInstance?.coreManager?.hangupFromNotification(callId)
         }
     }
 
@@ -63,21 +57,21 @@ class ExpoLinphoneModule : Module() {
             return@AsyncFunction coreManager.initialize(
                 options?.debug ?: false,
                 options?.verifyServerCertificates ?: true,
-                options?.verifyServerCn ?: true
+                options?.verifyServerCN ?: true
             )
-        }
+        }.runOnQueue(Queues.MAIN)
 
         Function("configureNotifications") { options: NotificationOptionsRecord ->
             applyNotificationOptions(options)
         }
 
-        AsyncFunction("setCertificateVerification") { verifyServerCertificates: Boolean, verifyServerCn: Boolean ->
-            coreManager.setCertificateVerification(verifyServerCertificates, verifyServerCn)
-        }
+        AsyncFunction("setCertificateVerification") { verifyServerCertificates: Boolean, verifyServerCN: Boolean ->
+            coreManager.setCertificateVerification(verifyServerCertificates, verifyServerCN)
+        }.runOnQueue(Queues.MAIN)
 
         AsyncFunction("terminate") {
             coreManager.terminate()
-        }
+        }.runOnQueue(Queues.MAIN)
 
         Function("isInitialized") {
             return@Function coreManager.isInitialized()
@@ -86,15 +80,15 @@ class ExpoLinphoneModule : Module() {
         // SIP Account Registration
         AsyncFunction("register") { options: RegisterOptionsRecord ->
             coreManager.register(options)
-        }
+        }.runOnQueue(Queues.MAIN)
 
         AsyncFunction("unregister") {
             coreManager.unregister()
-        }
+        }.runOnQueue(Queues.MAIN)
 
         AsyncFunction("clearAccounts") {
             coreManager.clearAccounts()
-        }
+        }.runOnQueue(Queues.MAIN)
 
         Function("getRegistrationState") {
             return@Function coreManager.getRegistrationState()
@@ -103,78 +97,80 @@ class ExpoLinphoneModule : Module() {
         // Audio Calls & Multi-Leg Controls
         AsyncFunction("call") { sipUri: String ->
             coreManager.call(sipUri)
-        }
+        }.runOnQueue(Queues.MAIN)
 
         AsyncFunction("answer") { callId: String? ->
             coreManager.answer(callId)
-        }
+        }.runOnQueue(Queues.MAIN)
 
         AsyncFunction("hangup") { callId: String? ->
             coreManager.hangup(callId)
-        }
+        }.runOnQueue(Queues.MAIN)
 
         AsyncFunction("pauseCall") { callId: String ->
             coreManager.pauseCall(callId)
-        }
+        }.runOnQueue(Queues.MAIN)
 
         AsyncFunction("resumeCall") { callId: String ->
             coreManager.resumeCall(callId)
-        }
+        }.runOnQueue(Queues.MAIN)
 
-        Function("getAvailableAudioDevices") {
-            return@Function coreManager.getAvailableAudioDevices()
-        }
+        AsyncFunction("getAvailableAudioDevices") {
+            return@AsyncFunction coreManager.getAvailableAudioDevices()
+        }.runOnQueue(Queues.MAIN)
 
         AsyncFunction("setAudioDevice") { deviceId: String ->
             coreManager.setAudioDevice(deviceId)
-        }
+        }.runOnQueue(Queues.MAIN)
 
-        Function("getCallSnapshot") {
-            return@Function coreManager.getCallSnapshot()
-        }
+        AsyncFunction("getCallSnapshot") {
+            return@AsyncFunction coreManager.getCallSnapshot()
+        }.runOnQueue(Queues.MAIN)
 
         // Local Conference Bridging
         AsyncFunction("mergeCallsIntoConference") {
             coreManager.mergeCallsIntoConference()
-        }
+        }.runOnQueue(Queues.MAIN)
 
         AsyncFunction("removeFromConference") { callId: String ->
             coreManager.removeFromConference(callId)
-        }
+        }.runOnQueue(Queues.MAIN)
 
         AsyncFunction("leaveConference") {
             coreManager.leaveConference()
-        }
+        }.runOnQueue(Queues.MAIN)
 
         AsyncFunction("enterConference") {
             coreManager.enterConference()
-        }
+        }.runOnQueue(Queues.MAIN)
 
         AsyncFunction("terminateConference") {
             coreManager.terminateConference()
-        }
+        }.runOnQueue(Queues.MAIN)
 
         // Audio Routing & DTMF
         AsyncFunction("setMuted") { muted: Boolean ->
             coreManager.setMuted(muted)
-        }
+        }.runOnQueue(Queues.MAIN)
 
         AsyncFunction("sendDtmf") { digit: String ->
             coreManager.sendDtmf(digit)
-        }
+        }.runOnQueue(Queues.MAIN)
 
         // Call Transfer
         AsyncFunction("transferCall") { callId: String, targetSipUri: String ->
             coreManager.transferCall(callId, targetSipUri)
-        }
+        }.runOnQueue(Queues.MAIN)
 
         AsyncFunction("attendedTransfer") { callIdToTransfer: String, targetCallId: String ->
             coreManager.attendedTransfer(callIdToTransfer, targetCallId)
-        }
+        }.runOnQueue(Queues.MAIN)
 
         OnDestroy {
-            activeInstance = null
-            coreManager.terminate()
+            if (activeInstance === this@ExpoLinphoneModule) {
+                activeInstance = null
+            }
+            coreManager.terminateAsyncOnMain()
         }
     }
 }

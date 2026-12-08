@@ -1,5 +1,6 @@
 package expo.modules.linphone
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -9,12 +10,15 @@ import android.app.Service
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
 import android.media.Ringtone
 import android.media.RingtoneManager
 import android.os.Build
 import android.os.IBinder
+import android.util.Log
+import androidx.core.content.ContextCompat
 
 data class NotificationConfig(
     val incomingTitle: String = "Incoming Voice Call",
@@ -34,10 +38,12 @@ class LinphoneCallActionReceiver : BroadcastReceiver() {
         when (intent.action) {
             LinphoneCallService.ACTION_ANSWER -> {
                 ExpoLinphoneModule.handleNotificationAnswer(callId)
-                context.packageManager.getLaunchIntentForPackage(context.packageName)?.let { launch ->
-                    launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                    context.startActivity(launch)
-                }
+                try {
+                    context.packageManager.getLaunchIntentForPackage(context.packageName)?.let { launch ->
+                        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                        context.startActivity(launch)
+                    }
+                } catch (_: Exception) {}
             }
             LinphoneCallService.ACTION_DECLINE -> {
                 ExpoLinphoneModule.handleNotificationDecline(callId)
@@ -48,12 +54,14 @@ class LinphoneCallActionReceiver : BroadcastReceiver() {
 
 class LinphoneCallService : Service() {
     companion object {
+        private const val TAG = "ExpoLinphoneService"
         const val ONGOING_CHANNEL_ID = "expo_linphone_ongoing_channel"
         const val INCOMING_CHANNEL_ID = "expo_linphone_incoming_channel"
         const val NOTIFICATION_ID = 40812
 
         const val EXTRA_CALL_ID = "callId"
         const val EXTRA_REMOTE_ADDRESS = "remoteAddress"
+        const val EXTRA_DISPLAY_NAME = "displayName"
         const val EXTRA_CALL_STATE = "callState"
         const val EXTRA_IS_INCOMING_RINGING = "isIncomingRinging"
 
@@ -69,25 +77,35 @@ class LinphoneCallService : Service() {
             context: Context,
             callId: String,
             remoteAddress: String,
+            displayName: String?,
             callState: String,
             isIncomingRinging: Boolean
-        ) {
+        ): Boolean {
             val intent = Intent(context, LinphoneCallService::class.java).apply {
                 putExtra(EXTRA_CALL_ID, callId)
                 putExtra(EXTRA_REMOTE_ADDRESS, remoteAddress)
+                putExtra(EXTRA_DISPLAY_NAME, displayName)
                 putExtra(EXTRA_CALL_STATE, callState)
                 putExtra(EXTRA_IS_INCOMING_RINGING, isIncomingRinging)
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
+            return try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+                true
+            } catch (e: Exception) {
+                Log.w(TAG, "Unable to start call foreground service: ${e.message}")
+                false
             }
         }
 
         fun stop(context: Context) {
             stopRingtone()
-            context.stopService(Intent(context, LinphoneCallService::class.java))
+            try {
+                context.stopService(Intent(context, LinphoneCallService::class.java))
+            } catch (_: Exception) {}
         }
 
         private fun startRingtone(context: Context) {
@@ -126,12 +144,28 @@ class LinphoneCallService : Service() {
         }
     }
 
+    private fun canUseFullScreenIntent(): Boolean {
+        val hasPermission = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.USE_FULL_SCREEN_INTENT
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasPermission) return false
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            return manager?.canUseFullScreenIntent() == true
+        }
+        return true
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val currentConfig = config
         createNotificationChannels(currentConfig)
 
         val callId = intent?.getStringExtra(EXTRA_CALL_ID) ?: ""
-        val remoteAddress = intent?.getStringExtra(EXTRA_REMOTE_ADDRESS) ?: "SIP Call"
+        val remoteAddress = intent?.getStringExtra(EXTRA_REMOTE_ADDRESS)?.takeIf { it.isNotBlank() } ?: "SIP Call"
+        val displayName = intent?.getStringExtra(EXTRA_DISPLAY_NAME)?.takeIf { it.isNotBlank() }
+        val callerLabel = displayName ?: remoteAddress
         val callState = intent?.getStringExtra(EXTRA_CALL_STATE) ?: "In progress"
         val isIncomingRinging = intent?.getBooleanExtra(EXTRA_IS_INCOMING_RINGING, false) ?: false
 
@@ -180,7 +214,7 @@ class LinphoneCallService : Service() {
 
         val notification = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val caller = Person.Builder()
-                .setName(remoteAddress)
+                .setName(callerLabel)
                 .setImportant(true)
                 .build()
 
@@ -198,7 +232,9 @@ class LinphoneCallService : Service() {
                 .apply {
                     if (contentPendingIntent != null) {
                         setContentIntent(contentPendingIntent)
-                        if (isIncomingRinging) setFullScreenIntent(contentPendingIntent, true)
+                        if (isIncomingRinging && canUseFullScreenIntent()) {
+                            setFullScreenIntent(contentPendingIntent, true)
+                        }
                     }
                 }
                 .build()
@@ -215,7 +251,7 @@ class LinphoneCallService : Service() {
                     if (isIncomingRinging) currentConfig.incomingTitle
                     else "${currentConfig.ongoingTitle} ($callState)"
                 )
-                .setContentText(remoteAddress)
+                .setContentText(callerLabel)
                 .setSmallIcon(smallIcon)
                 .setCategory(Notification.CATEGORY_CALL)
                 .setOngoing(true)
@@ -235,14 +271,20 @@ class LinphoneCallService : Service() {
                 .build()
         }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to promote call service to foreground: ${e.message}")
+            stopRingtone()
+            stopSelf()
         }
 
         return START_NOT_STICKY

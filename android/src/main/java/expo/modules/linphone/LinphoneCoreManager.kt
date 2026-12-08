@@ -1,9 +1,12 @@
 package expo.modules.linphone
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import androidx.core.content.ContextCompat
 import expo.modules.kotlin.exception.CodedException
 import org.linphone.core.Account
 import org.linphone.core.AccountListenerStub
@@ -17,11 +20,17 @@ import org.linphone.core.LogLevel
 import org.linphone.core.MediaDirection
 import org.linphone.core.RegistrationState
 import org.linphone.core.TransportType
-import java.util.concurrent.CountDownLatch
+import java.util.IdentityHashMap
 
+/**
+ * Manages the Linphone Core instance and call/conference/audio lifecycle.
+ *
+ * All public methods mutating or reading Linphone Core are expected to execute on
+ * Android's Main thread (enforced via Expo's `Queues.MAIN` in [ExpoLinphoneModule]),
+ * matching Linphone Core's auto-iterate looper thread and avoiding lock/latch deadlocks.
+ */
 class LinphoneCoreManager(
     private val contextProvider: () -> Context?,
-    private val audioFocusManager: LinphoneAudioFocusManager,
     private val onEvent: (eventName: String, payload: Map<String, Any>) -> Unit
 ) {
     @Volatile
@@ -30,17 +39,43 @@ class LinphoneCoreManager(
     @Volatile
     private var isDebugEnabled: Boolean = false
 
-    private fun logDebug( message: String, tag: String? = "ExpoLinphone") {
+    @Volatile
+    private var cachedRegistrationState: String = RegistrationState.None.name
+
+    @Volatile
+    private var activeConference: Conference? = null
+
+    private val callIds = IdentityHashMap<Call, String>()
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private val audioFocusManager = LinphoneAudioFocusManager(
+        contextProvider = contextProvider,
+        onAudioFocusLost = { handleAudioFocusLost() }
+    )
+
+    private fun logDebug(message: String, tag: String = "ExpoLinphone") {
         if (isDebugEnabled) {
             Log.d(tag, message)
         }
     }
 
-    @Volatile
-    private var activeConference: Conference? = null
+    private fun runOnMain(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            block()
+        } else {
+            mainHandler.post(block)
+        }
+    }
 
-    private val coreLock = Any()
-    private val mainHandler = Handler(Looper.getMainLooper())
+    private fun handleAudioFocusLost() {
+        val activeCore = core ?: return
+        activeCore.calls
+            .filter { it.state == Call.State.StreamsRunning && it.conference == null }
+            .forEach { call ->
+                logDebug("Pausing call ${getCallId(call)} due to permanent audio focus loss")
+                call.pause()
+            }
+    }
 
     private val accountListener = object : AccountListenerStub() {
         override fun onRegistrationStateChanged(
@@ -48,8 +83,9 @@ class LinphoneCoreManager(
             state: RegistrationState,
             message: String
         ) {
+            cachedRegistrationState = state.name
             val identity = account.params.identityAddress?.asStringUriOnly() ?: ""
-            Log.d("ExpoLinphone", "AccountListener state=${state.name} msg=$message id=$identity")
+            logDebug("AccountListener state=${state.name} msg=$message id=$identity")
             onEvent(
                 "onRegistrationStateChanged",
                 mapOf(
@@ -61,6 +97,23 @@ class LinphoneCoreManager(
         }
     }
 
+    private fun startCallServiceForCall(context: Context, call: Call) {
+        val callId = getCallId(call)
+        val remoteAddress = call.remoteAddress?.asStringUriOnly() ?: ""
+        val displayName = call.remoteAddress?.displayName?.takeIf { it.isNotBlank() }
+        val isIncomingRinging =
+            call.state == Call.State.IncomingReceived || call.state == Call.State.IncomingEarlyMedia
+
+        LinphoneCallService.start(
+            context = context,
+            callId = callId,
+            remoteAddress = remoteAddress,
+            displayName = displayName,
+            callState = call.state.name,
+            isIncomingRinging = isIncomingRinging
+        )
+    }
+
     private val coreListener = object : CoreListenerStub() {
         override fun onCallStateChanged(
             core: Core,
@@ -70,21 +123,19 @@ class LinphoneCoreManager(
         ) {
             val callId = getCallId(call)
             val remoteAddress = call.remoteAddress?.asStringUriOnly() ?: ""
+            val displayName = call.remoteAddress?.displayName ?: ""
             val direction = if (call.dir == Call.Dir.Incoming) "Incoming" else "Outgoing"
-            Log.d("ExpoLinphone", "CallListener id=$callId state=${state.name} dir=$direction remote=$remoteAddress msg=$message")
+            logDebug("CallListener id=$callId state=${state.name} dir=$direction remote=$remoteAddress msg=$message")
 
             contextProvider()?.let { ctx ->
                 when (state) {
                     Call.State.IncomingReceived,
-                    Call.State.IncomingEarlyMedia -> {
-                        audioFocusManager.request()
-                        LinphoneCallService.start(ctx, callId, remoteAddress, state.name, isIncomingRinging = true)
-                    }
+                    Call.State.IncomingEarlyMedia,
                     Call.State.OutgoingInit,
                     Call.State.Connected,
                     Call.State.StreamsRunning -> {
                         audioFocusManager.request()
-                        LinphoneCallService.start(ctx, callId, remoteAddress, state.name, isIncomingRinging = false)
+                        startCallServiceForCall(ctx, call)
                     }
                     Call.State.End,
                     Call.State.Released,
@@ -92,6 +143,11 @@ class LinphoneCoreManager(
                         if (core.callsNb == 0) {
                             audioFocusManager.abandon()
                             LinphoneCallService.stop(ctx)
+                        } else {
+                            val remainingCall = core.currentCall ?: core.calls.firstOrNull()
+                            if (remainingCall != null) {
+                                startCallServiceForCall(ctx, remainingCall)
+                            }
                         }
                     }
                     else -> {}
@@ -105,9 +161,14 @@ class LinphoneCoreManager(
                     "state" to state.name,
                     "message" to message,
                     "remoteAddress" to remoteAddress,
+                    "displayName" to displayName,
                     "direction" to direction
                 )
             )
+
+            if (state == Call.State.Released) {
+                callIds.remove(call)
+            }
         }
 
         override fun onConferenceStateChanged(
@@ -120,7 +181,7 @@ class LinphoneCoreManager(
             } else {
                 conference
             }
-            Log.d("ExpoLinphone", "ConferenceListener state=${state.name} participants=${conference.participantCount} isIn=${conference.isIn}")
+            logDebug("ConferenceListener state=${state.name} participants=${conference.participantCount} isIn=${conference.isIn}")
             onEvent(
                 "onConferenceStateChanged",
                 mapOf(
@@ -137,8 +198,8 @@ class LinphoneCoreManager(
             newCallState: Call.State
         ) {
             val callId = getCallId(transfered)
-            val remoteAddress = transfered.remoteAddress.asStringUriOnly() ?: ""
-            Log.d("ExpoLinphone", "TransferListener id=$callId remote=$remoteAddress state=${newCallState.name}")
+            val remoteAddress = transfered.remoteAddress?.asStringUriOnly() ?: ""
+            logDebug("TransferListener id=$callId remote=$remoteAddress state=${newCallState.name}")
             onEvent(
                 "onCallTransferStateChanged",
                 mapOf(
@@ -150,8 +211,9 @@ class LinphoneCoreManager(
         }
 
         override fun onAudioDevicesListUpdated(core: Core) {
-            logDebug("AudioDevicesListUpdated count=${core.extendedAudioDevices.size}")
-            onEvent("onAudioDevicesChanged", emptyMap())
+            val devices = core.extendedAudioDevices.map { serializeAudioDevice(core, it) }
+            logDebug("AudioDevicesListUpdated count=${devices.size}")
+            onEvent("onAudioDevicesChanged", mapOf("devices" to devices))
         }
     }
 
@@ -163,17 +225,38 @@ class LinphoneCoreManager(
         )
     }
 
+    private fun ensureRecordAudioPermission() {
+        val context = contextProvider()
+            ?: throw CodedException("ERR_NO_CONTEXT", "Android React context is unavailable.", null)
+        val granted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!granted) {
+            throw CodedException(
+                "ERR_PERMISSION_DENIED",
+                "RECORD_AUDIO permission is required to place or answer a call.",
+                null
+            )
+        }
+    }
+
     private fun getAudioDeviceId(device: AudioDevice): String {
         return "${device.driverName}:${device.deviceName}:${device.type.name}"
     }
 
     private fun getCallId(call: Call): String {
-        return call.callLog.callId?.takeIf { it.isNotBlank() }
-            ?: "${call.remoteAddress.asStringUriOnly() ?: "unknown"}-${System.identityHashCode(call)}"
+        callIds[call]?.let { return it }
+        val resolved = call.callLog.callId?.takeIf { it.isNotBlank() }
+            ?: "call-${System.identityHashCode(call)}"
+        callIds[call] = resolved
+        return resolved
     }
 
     private fun findCallById(activeCore: Core, callId: String): Call? {
-        return activeCore.calls.firstOrNull { getCallId(it) == callId }
+        return activeCore.calls.firstOrNull { call ->
+            callIds[call] == callId || call.callLog.callId == callId || getCallId(call) == callId
+        }
     }
 
     private fun serializeCallLeg(call: Call): Map<String, Any> {
@@ -226,410 +309,374 @@ class LinphoneCoreManager(
         )
     }
 
-    /** Helper that executes a block synchronously on Android's Main Looper and propagates CodedExceptions. */
-    private fun <T> runOnMainSync(block: () -> T): T {
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            return block()
-        }
-        val latch = CountDownLatch(1)
-        var result: T? = null
-        var error: Throwable? = null
-
-        mainHandler.post {
-            try {
-                result = block()
-            } catch (t: Throwable) {
-                error = t
-            } finally {
-                latch.countDown()
-            }
-        }
-
-        latch.await()
-        error?.let { throw it }
-        @Suppress("UNCHECKED_CAST")
-        return result as T
-    }
-
     fun initialize(
         debug: Boolean,
         verifyServerCertificates: Boolean = true,
-        verifyServerCn: Boolean = true
+        verifyServerCN: Boolean = true
     ): Map<String, Any> {
-        synchronized(coreLock) {
-            core?.let { existingCore ->
-                return mapOf(
-                    "version" to existingCore.version,
-                    "alreadyInitialized" to true
-                )
-            }
-
-            val context = contextProvider()
-                ?: throw CodedException("ERR_NO_CONTEXT", "Android React context is unavailable.", null)
-
-            val version = runOnMainSync {
-                val factory = Factory.instance()
-                factory.enableLogcatLogs(debug)
-                factory.setLoggerDomain("ExpoLinphone")
-                factory.loggingService.setLogLevel(
-                    if (debug) LogLevel.Message else LogLevel.Error
-                )
-                isDebugEnabled = debug
-
-                val newCore = factory.createCore(null, null, context)
-                newCore.addListener(coreListener)
-                newCore.isAutoIterateEnabled = true
-                Log.d("CERT", "verifyServerCertificates : $verifyServerCertificates")
-                Log.d("CERT", "verifyServerCn : $verifyServerCn")
-                newCore.verifyServerCertificates(verifyServerCertificates)
-                newCore.verifyServerCn(verifyServerCn)
-                newCore.isKeepAliveEnabled = true
-                newCore.start()
-
-                core = newCore
-                newCore.version
-            }
-
+        core?.let { existingCore ->
             return mapOf(
-                "version" to version,
-                "alreadyInitialized" to false
+                "version" to existingCore.version,
+                "alreadyInitialized" to true
             )
         }
+
+        val context = contextProvider()
+            ?: throw CodedException("ERR_NO_CONTEXT", "Android React context is unavailable.", null)
+
+        val factory = Factory.instance()
+        factory.enableLogcatLogs(debug)
+        factory.setLoggerDomain("ExpoLinphone")
+        factory.loggingService.setLogLevel(
+            if (debug) LogLevel.Message else LogLevel.Error
+        )
+        isDebugEnabled = debug
+
+        val newCore = factory.createCore(null, null, context)
+        newCore.addListener(coreListener)
+        newCore.isAutoIterateEnabled = true
+        logDebug("TLS config: verifyServerCertificates=$verifyServerCertificates verifyServerCN=$verifyServerCN")
+        newCore.verifyServerCertificates(verifyServerCertificates)
+        newCore.verifyServerCn(verifyServerCN)
+        newCore.isKeepAliveEnabled = true
+        newCore.start()
+
+        core = newCore
+        cachedRegistrationState = (newCore.defaultAccount?.state ?: RegistrationState.None).name
+
+        return mapOf(
+            "version" to newCore.version,
+            "alreadyInitialized" to false
+        )
     }
 
-    fun setCertificateVerification(verifyServerCertificates: Boolean, verifyServerCn: Boolean) {
-        synchronized(coreLock) {
-            terminate()
-            initialize(true, verifyServerCertificates, verifyServerCn)
-        }
+    fun setCertificateVerification(verifyServerCertificates: Boolean, verifyServerCN: Boolean) {
+        val activeCore = requireCore()
+        logDebug("Updating TLS config: verifyServerCertificates=$verifyServerCertificates verifyServerCN=$verifyServerCN")
+        activeCore.verifyServerCertificates(verifyServerCertificates)
+        activeCore.verifyServerCn(verifyServerCN)
     }
-
 
     fun terminate() {
-        synchronized(coreLock) {
-            core?.let { existingCore ->
-                runOnMainSync {
-                    existingCore.accountList.forEach { it.removeListener(accountListener) }
-                    existingCore.removeListener(coreListener)
-                    existingCore.stop()
-                }
-            }
-            audioFocusManager.abandon()
-            contextProvider()?.let { LinphoneCallService.stop(it) }
-            activeConference = null
-            core = null
+        core?.let { existingCore ->
+            existingCore.accountList.forEach { it.removeListener(accountListener) }
+            existingCore.removeListener(coreListener)
+            existingCore.stop()
+        }
+        audioFocusManager.abandon()
+        contextProvider()?.let { LinphoneCallService.stop(it) }
+        callIds.clear()
+        activeConference = null
+        cachedRegistrationState = RegistrationState.None.name
+        core = null
+    }
+
+    fun terminateAsyncOnMain() {
+        runOnMain {
+            try {
+                terminate()
+            } catch (_: Exception) {}
         }
     }
 
     fun isInitialized(): Boolean = core != null
-    fun register(options: RegisterOptionsRecord) {
-        synchronized(coreLock) {
-            val activeCore = requireCore()
-            if (options.username.isBlank() || options.domain.isBlank()) {
-                throw CodedException("ERR_INVALID_ARGS", "username and domain are required.", null)
-            }
 
-            val factory = Factory.instance()
-            val transportType = when (options.transport.uppercase()) {
-                "TCP" -> TransportType.Tcp
-                "TLS" -> TransportType.Tls
-                "UDP" -> TransportType.Udp
-                else -> throw CodedException(
-                    "ERR_INVALID_TRANSPORT",
-                    "Unsupported transport '${options.transport}'. Expected UDP, TCP, or TLS.",
+    fun getRegistrationState(): String = cachedRegistrationState
+
+    fun register(options: RegisterOptionsRecord) {
+        val activeCore = requireCore()
+        if (options.username.isBlank() || options.domain.isBlank()) {
+            throw CodedException("ERR_INVALID_ARGS", "username and domain are required.", null)
+        }
+
+        options.port?.let { port ->
+            if (port !in 1..65535) {
+                throw CodedException(
+                    "ERR_INVALID_ARGS",
+                    "Invalid SIP port '$port'. Expected an integer between 1 and 65535.",
                     null
                 )
             }
+        }
 
-            val identityAddress = factory.createAddress("sip:${options.username}@${options.domain}")
-                ?: throw CodedException("ERR_INVALID_URI", "Invalid SIP identity address.", null)
-
-            options.displayName?.takeIf { it.isNotBlank() }?.let {
-                identityAddress.displayName = it
-            }
-
-            val serverUri = if (options.port != null) {
-                "sip:${options.domain}:${options.port}"
-            } else {
-                "sip:${options.domain}"
-            }
-            val serverAddress = factory.createAddress(serverUri)
-                ?: throw CodedException("ERR_INVALID_URI", "Invalid SIP server address.", null)
-            serverAddress.transport = transportType
-
-            val effectiveAuthId = options.authId?.takeIf { it.isNotBlank() } ?: options.username
-            val authInfo = factory.createAuthInfo(
-                options.username,
-                effectiveAuthId,
-                options.password,
-                null,
-                null,
-                options.domain,
+        val factory = Factory.instance()
+        val transportType = when (options.transport.uppercase()) {
+            "TCP" -> TransportType.Tcp
+            "TLS" -> TransportType.Tls
+            "UDP" -> TransportType.Udp
+            else -> throw CodedException(
+                "ERR_INVALID_TRANSPORT",
+                "Unsupported transport '${options.transport}'. Expected UDP, TCP, or TLS.",
                 null
             )
-
-            val accountParams = activeCore.createAccountParams()
-            accountParams.identityAddress = identityAddress
-            accountParams.serverAddress = serverAddress
-            accountParams.isRegisterEnabled = true
-
-            runOnMainSync {
-                val account = activeCore.createAccount(accountParams)
-                account.addListener(accountListener)
-                activeCore.addAuthInfo(authInfo)
-                activeCore.addAccount(account)
-                activeCore.defaultAccount = account
-            }
         }
+
+        val identityAddress = factory.createAddress("sip:${options.username}@${options.domain}")
+            ?: throw CodedException("ERR_INVALID_URI", "Invalid SIP identity address.", null)
+
+        options.displayName?.takeIf { it.isNotBlank() }?.let {
+            identityAddress.displayName = it
+        }
+
+        val serverUri = if (options.port != null) {
+            "sip:${options.domain}:${options.port}"
+        } else {
+            "sip:${options.domain}"
+        }
+        val serverAddress = factory.createAddress(serverUri)
+            ?: throw CodedException("ERR_INVALID_URI", "Invalid SIP server address.", null)
+        serverAddress.transport = transportType
+
+        val effectiveAuthId = options.authId?.takeIf { it.isNotBlank() } ?: options.username
+        val authInfo = factory.createAuthInfo(
+            options.username,
+            effectiveAuthId,
+            options.password,
+            null,
+            null,
+            options.domain,
+            null
+        )
+
+        val accountParams = activeCore.createAccountParams()
+        accountParams.identityAddress = identityAddress
+        accountParams.serverAddress = serverAddress
+        accountParams.isRegisterEnabled = true
+
+        val account = activeCore.createAccount(accountParams)
+        account.addListener(accountListener)
+        activeCore.addAuthInfo(authInfo)
+        activeCore.addAccount(account)
+        activeCore.defaultAccount = account
     }
+
     fun unregister() {
-        synchronized(coreLock) {
-            val activeCore = requireCore()
-            runOnMainSync {
-                activeCore.defaultAccount?.let { account ->
-                    val clonedParams = account.params.clone()
-                    clonedParams.isRegisterEnabled = false
-                    account.params = clonedParams
-                }
-            }
+        val activeCore = requireCore()
+        activeCore.defaultAccount?.let { account ->
+            val clonedParams = account.params.clone()
+            clonedParams.isRegisterEnabled = false
+            account.params = clonedParams
         }
     }
-    fun clearAccounts() {
-        synchronized(coreLock) {
-            val activeCore = requireCore()
-            runOnMainSync {
-                activeCore.accountList.forEach { it.removeListener(accountListener) }
-                activeCore.clearAccounts()
-                activeCore.clearAllAuthInfo()
-            }
-        }
-    }
-    fun getRegistrationState(): String {
-        return (core?.defaultAccount?.state ?: RegistrationState.None).name
-    }
-    fun call(sipUri: String) {
-        synchronized(coreLock) {
-            val activeCore = requireCore()
-            if (sipUri.isBlank()) {
-                throw CodedException("ERR_INVALID_ARGS", "Destination SIP URI or extension is required.", null)
-            }
-            runOnMainSync {
-                val address = activeCore.interpretUrl(sipUri.trim(), false)
-                    ?: throw CodedException("ERR_INVALID_URI", "Invalid destination SIP URI: $sipUri", null)
-                val params = activeCore.createCallParams(null)
-                params?.isAudioEnabled = true
-                params?.isVideoEnabled = false
-                params?.audioDirection = MediaDirection.SendRecv
-                val matchingAccount = activeCore.accountList.firstOrNull {
-                    it.params.domain.equals(address.domain, ignoreCase = true)
-                }
-                if (matchingAccount != null) {
-                    params?.account = matchingAccount
-                }
-                if (params != null) {
-                    activeCore.inviteAddressWithParams(address, params)
-                } else {
-                    activeCore.inviteAddress(address)
-                }
-            }
-        }
-    }
-    fun answer(callId: String?) {
-        synchronized(coreLock) {
-            val activeCore = requireCore()
-            runOnMainSync {
-                val targetCall = if (!callId.isNullOrBlank()) {
-                    findCallById(activeCore, callId)
-                } else {
-                    activeCore.calls.firstOrNull {
-                        it.state == Call.State.IncomingReceived || it.state == Call.State.IncomingEarlyMedia
-                    } ?: activeCore.currentCall
-                } ?: throw CodedException(
-                    "ERR_CALL_NOT_FOUND",
-                    "No incoming call found${if (callId != null) " for callId '$callId'" else ""}.",
-                    null
-                )
-                val params = activeCore.createCallParams(targetCall)
-                params?.isAudioEnabled = true
-                params?.isVideoEnabled = false
-                if (params != null) {
-                    targetCall.acceptWithParams(params)
-                } else {
-                    targetCall.accept()
-                }
-            }
-        }
-    }
-    fun hangup(callId: String?) {
-        synchronized(coreLock) {
-            val activeCore = requireCore()
-            runOnMainSync {
-                if (!callId.isNullOrBlank()) {
-                    val targetCall = findCallById(activeCore, callId)
-                        ?: throw CodedException("ERR_CALL_NOT_FOUND", "No call found for callId '$callId'.", null)
-                    targetCall.terminate()
-                } else {
-                    val targetCall = activeCore.currentCall ?: activeCore.calls.firstOrNull()
-                    if (targetCall != null) {
-                        targetCall.terminate()
-                    } else {
-                        activeCore.terminateAllCalls()
-                    }
-                }
-            }
-        }
-    }
-    fun pauseCall(callId: String) {
-        synchronized(coreLock) {
-            val activeCore = requireCore()
-            runOnMainSync {
-                val targetCall = findCallById(activeCore, callId)
-                    ?: throw CodedException("ERR_CALL_NOT_FOUND", "No call found for callId '$callId'.", null)
-                targetCall.pause()
-            }
-        }
-    }
-    fun resumeCall(callId: String) {
-        synchronized(coreLock) {
-            val activeCore = requireCore()
-            runOnMainSync {
-                val targetCall = findCallById(activeCore, callId)
-                    ?: throw CodedException("ERR_CALL_NOT_FOUND", "No call found for callId '$callId'.", null)
-                targetCall.resume()
-            }
-        }
-    }
-    fun getCallSnapshot(): Map<String, Any?> {
-        synchronized(coreLock) {
-            val activeCore = core ?: return emptyCallSnapshot()
-            return runOnMainSync {
-                val legs = activeCore.calls.map { serializeCallLeg(it) }
-                val current = activeCore.currentCall?.let { serializeCallLeg(it) }
-                val conf = getActiveConference(activeCore)?.let { serializeConference(it) }
 
-                mapOf(
-                    "hasCalls" to legs.isNotEmpty(),
-                    "currentCall" to current,
-                    "calls" to legs,
-                    "conference" to conf,
-                    "isMuted" to !activeCore.isMicEnabled
-                )
+    fun clearAccounts() {
+        val activeCore = requireCore()
+        activeCore.accountList.forEach { it.removeListener(accountListener) }
+        activeCore.clearAccounts()
+        activeCore.clearAllAuthInfo()
+        cachedRegistrationState = RegistrationState.None.name
+    }
+
+    fun call(sipUri: String) {
+        val activeCore = requireCore()
+        if (sipUri.isBlank()) {
+            throw CodedException("ERR_INVALID_ARGS", "Destination SIP URI or extension is required.", null)
+        }
+        ensureRecordAudioPermission()
+
+        val address = activeCore.interpretUrl(sipUri.trim(), false)
+            ?: throw CodedException("ERR_INVALID_URI", "Invalid destination SIP URI: $sipUri", null)
+        val params = activeCore.createCallParams(null)
+        params?.isAudioEnabled = true
+        params?.isVideoEnabled = false
+        params?.audioDirection = MediaDirection.SendRecv
+        val matchingAccount = activeCore.accountList.firstOrNull {
+            it.params.domain.equals(address.domain, ignoreCase = true)
+        }
+        if (matchingAccount != null) {
+            params?.account = matchingAccount
+        }
+        if (params != null) {
+            activeCore.inviteAddressWithParams(address, params)
+        } else {
+            activeCore.inviteAddress(address)
+        }
+    }
+
+    fun answer(callId: String?) {
+        val activeCore = requireCore()
+        ensureRecordAudioPermission()
+
+        val targetCall = if (!callId.isNullOrBlank()) {
+            findCallById(activeCore, callId)
+        } else {
+            activeCore.calls.firstOrNull {
+                it.state == Call.State.IncomingReceived || it.state == Call.State.IncomingEarlyMedia
+            } ?: activeCore.currentCall
+        } ?: throw CodedException(
+            "ERR_CALL_NOT_FOUND",
+            "No incoming call found${if (callId != null) " for callId '$callId'" else ""}.",
+            null
+        )
+
+        val params = activeCore.createCallParams(targetCall)
+        params?.isAudioEnabled = true
+        params?.isVideoEnabled = false
+        if (params != null) {
+            targetCall.acceptWithParams(params)
+        } else {
+            targetCall.accept()
+        }
+    }
+
+    fun answerFromNotification(callId: String?) {
+        runOnMain {
+            try {
+                answer(callId)
+            } catch (e: Exception) {
+                logDebug("Failed to answer call from notification: ${e.message}")
             }
         }
+    }
+
+    fun hangup(callId: String?) {
+        val activeCore = requireCore()
+        if (!callId.isNullOrBlank()) {
+            val targetCall = findCallById(activeCore, callId)
+                ?: throw CodedException("ERR_CALL_NOT_FOUND", "No call found for callId '$callId'.", null)
+            targetCall.terminate()
+        } else {
+            val targetCall = activeCore.currentCall ?: activeCore.calls.firstOrNull()
+            if (targetCall != null) {
+                targetCall.terminate()
+            } else {
+                activeCore.terminateAllCalls()
+            }
+        }
+    }
+
+    fun hangupFromNotification(callId: String?) {
+        runOnMain {
+            try {
+                hangup(callId)
+            } catch (e: Exception) {
+                logDebug("Failed to hangup call from notification: ${e.message}")
+            }
+        }
+    }
+
+    fun pauseCall(callId: String) {
+        val activeCore = requireCore()
+        val targetCall = findCallById(activeCore, callId)
+            ?: throw CodedException("ERR_CALL_NOT_FOUND", "No call found for callId '$callId'.", null)
+        targetCall.pause()
+    }
+
+    fun resumeCall(callId: String) {
+        val activeCore = requireCore()
+        val targetCall = findCallById(activeCore, callId)
+            ?: throw CodedException("ERR_CALL_NOT_FOUND", "No call found for callId '$callId'.", null)
+        targetCall.resume()
+    }
+
+    fun getCallSnapshot(): Map<String, Any?> {
+        val activeCore = core ?: return emptyCallSnapshot()
+        val legs = activeCore.calls.map { serializeCallLeg(it) }
+        val current = activeCore.currentCall?.let { serializeCallLeg(it) }
+        val conf = getActiveConference(activeCore)?.let { serializeConference(it) }
+
+        return mapOf(
+            "hasCalls" to legs.isNotEmpty(),
+            "currentCall" to current,
+            "calls" to legs,
+            "conference" to conf,
+            "isMuted" to !activeCore.isMicEnabled
+        )
     }
 
     fun mergeCallsIntoConference() {
-        synchronized(coreLock) {
-            val activeCore = requireCore()
-            runOnMainSync {
-                val callsToMerge = activeCore.calls
-                    .filter { call -> call.state in setOf(Call.State.StreamsRunning, Call.State.Paused) }
+        val activeCore = requireCore()
+        val callsToMerge = activeCore.calls
+            .filter { call -> call.state in setOf(Call.State.StreamsRunning, Call.State.Paused) }
 
-                if (callsToMerge.size < 2) {
-                    throw CodedException(
-                        "ERR_INSUFFICIENT_CALLS",
-                        "At least 2 active or paused calls are required to start a conference.",
-                        null
-                    )
-                }
+        if (callsToMerge.size < 2) {
+            throw CodedException(
+                "ERR_INSUFFICIENT_CALLS",
+                "At least 2 active or paused calls are required to start a conference.",
+                null
+            )
+        }
 
-                val confParams = activeCore.createConferenceParams(null)
-                confParams.isLocalParticipantEnabled = true
-                confParams.isAudioEnabled = true
-                confParams.isVideoEnabled = false
+        val confParams = activeCore.createConferenceParams(null)
+        confParams.isLocalParticipantEnabled = true
+        confParams.isAudioEnabled = true
+        confParams.isVideoEnabled = false
 
-                val conference = getActiveConference(activeCore)
-                    ?: activeCore.createConferenceWithParams(confParams)
-                    ?: throw CodedException(
-                        "ERR_CONFERENCE_CREATE_FAILED",
-                        "Failed to instantiate local conference.",
-                        null
-                    )
+        val conference = getActiveConference(activeCore)
+            ?: activeCore.createConferenceWithParams(confParams)
+            ?: throw CodedException(
+                "ERR_CONFERENCE_CREATE_FAILED",
+                "Failed to instantiate local conference.",
+                null
+            )
 
-                activeConference = conference
+        activeConference = conference
 
-                val status = conference.addParticipants(callsToMerge.toTypedArray())
-                Log.d(
-                    "ExpoLinphone",
-                    "addParticipants status=$status mergedCount=${callsToMerge.size} confParticipants=${conference.participantCount} isIn=${conference.isIn}"
-                )
-                if (status < 0) {
-                    throw CodedException(
-                        "ERR_CONFERENCE_ADD_PARTICIPANTS",
-                        "Failed to add existing calls to conference (code: $status).",
-                        null
-                    )
-                }
+        val status = conference.addParticipants(callsToMerge.toTypedArray())
+        logDebug(
+            "addParticipants status=$status mergedCount=${callsToMerge.size} confParticipants=${conference.participantCount} isIn=${conference.isIn}"
+        )
+        if (status < 0) {
+            throw CodedException(
+                "ERR_CONFERENCE_ADD_PARTICIPANTS",
+                "Failed to add existing calls to conference (code: $status).",
+                null
+            )
+        }
 
-                if (!conference.isIn) {
-                    conference.enter()
-                }
-            }
+        if (!conference.isIn) {
+            conference.enter()
         }
     }
+
     fun removeFromConference(callId: String) {
-        synchronized(coreLock) {
-            val activeCore = requireCore()
-            runOnMainSync {
-                val conference = getActiveConference(activeCore)
-                    ?: throw CodedException("ERR_NO_CONFERENCE", "No active conference found.", null)
-                val targetCall = findCallById(activeCore, callId)
-                val remoteAddress = targetCall?.remoteAddress
-                    ?: throw CodedException("ERR_CALL_NOT_FOUND", "No call found for callId '$callId'.", null)
-                val participant = conference.findParticipant(remoteAddress)
-                    ?: throw CodedException("ERR_PARTICIPANT_NOT_FOUND", "callId '$callId' is not in the conference.", null)
-                val status = conference.removeParticipant(participant)
-                if (status < 0) {
-                    throw CodedException(
-                        "ERR_REMOVE_PARTICIPANT_FAILED",
-                        "Failed to remove participant '$callId' from conference (code: $status).",
-                        null
-                    )
-                }
-            }
+        val activeCore = requireCore()
+        val conference = getActiveConference(activeCore)
+            ?: throw CodedException("ERR_NO_CONFERENCE", "No active conference found.", null)
+        val targetCall = findCallById(activeCore, callId)
+        val remoteAddress = targetCall?.remoteAddress
+            ?: throw CodedException("ERR_CALL_NOT_FOUND", "No call found for callId '$callId'.", null)
+        val participant = conference.findParticipant(remoteAddress)
+            ?: throw CodedException("ERR_PARTICIPANT_NOT_FOUND", "callId '$callId' is not in the conference.", null)
+        val status = conference.removeParticipant(participant)
+        if (status < 0) {
+            throw CodedException(
+                "ERR_REMOVE_PARTICIPANT_FAILED",
+                "Failed to remove participant '$callId' from conference (code: $status).",
+                null
+            )
         }
     }
 
     fun leaveConference() {
-        synchronized(coreLock) {
-            val activeCore = requireCore()
-            runOnMainSync {
-                val conference = getActiveConference(activeCore)
-                    ?: throw CodedException("ERR_NO_CONFERENCE", "No active conference found.", null)
-                val status = conference.leave()
-                if (status < 0) {
-                    throw CodedException("ERR_LEAVE_CONFERENCE_FAILED", "Failed to leave conference (code: $status).", null)
-                }
-            }
+        val activeCore = requireCore()
+        val conference = getActiveConference(activeCore)
+            ?: throw CodedException("ERR_NO_CONFERENCE", "No active conference found.", null)
+        val status = conference.leave()
+        if (status < 0) {
+            throw CodedException("ERR_LEAVE_CONFERENCE_FAILED", "Failed to leave conference (code: $status).", null)
         }
     }
+
     fun enterConference() {
-        synchronized(coreLock) {
-            val activeCore = requireCore()
-            runOnMainSync {
-                val conference = getActiveConference(activeCore)
-                    ?: throw CodedException("ERR_NO_CONFERENCE", "No active conference found.", null)
-                val status = conference.enter()
-                if (status < 0) {
-                    throw CodedException("ERR_ENTER_CONFERENCE_FAILED", "Failed to enter conference (code: $status).", null)
-                }
-            }
+        val activeCore = requireCore()
+        val conference = getActiveConference(activeCore)
+            ?: throw CodedException("ERR_NO_CONFERENCE", "No active conference found.", null)
+        val status = conference.enter()
+        if (status < 0) {
+            throw CodedException("ERR_ENTER_CONFERENCE_FAILED", "Failed to enter conference (code: $status).", null)
         }
     }
 
     fun terminateConference() {
-        synchronized(coreLock) {
-            val activeCore = requireCore()
-            runOnMainSync {
-                val conference = getActiveConference(activeCore)
-                    ?: throw CodedException("ERR_NO_CONFERENCE", "No active conference found.", null)
-                val status = conference.terminate()
-                if (status < 0) {
-                    throw CodedException("ERR_TERMINATE_CONFERENCE_FAILED", "Failed to terminate conference (code: $status).", null)
-                }
-                activeConference = null
-            }
+        val activeCore = requireCore()
+        val conference = getActiveConference(activeCore)
+            ?: throw CodedException("ERR_NO_CONFERENCE", "No active conference found.", null)
+        val status = conference.terminate()
+        if (status < 0) {
+            throw CodedException("ERR_TERMINATE_CONFERENCE_FAILED", "Failed to terminate conference (code: $status).", null)
         }
+        activeConference = null
     }
 
     private fun getActiveConference(activeCore: Core): Conference? {
@@ -644,50 +691,38 @@ class LinphoneCoreManager(
     }
 
     fun setMuted(muted: Boolean) {
-        synchronized(coreLock) {
-            val activeCore = requireCore()
-            runOnMainSync {
-                activeCore.isMicEnabled = !muted
-                logDebug(
-                    "AudioControl setMuted=$muted (isMicEnabled=${activeCore.isMicEnabled})"                )
-            }
-        }
+        val activeCore = requireCore()
+        activeCore.isMicEnabled = !muted
+        logDebug("AudioControl setMuted=$muted (isMicEnabled=${activeCore.isMicEnabled})")
     }
+
     fun getAvailableAudioDevices(): List<Map<String, Any>> {
-        synchronized(coreLock) {
-            val activeCore = core ?: return emptyList()
-            return runOnMainSync {
-                activeCore.extendedAudioDevices.map { serializeAudioDevice(activeCore, it) }
-            }
-        }
+        val activeCore = core ?: return emptyList()
+        return activeCore.extendedAudioDevices.map { serializeAudioDevice(activeCore, it) }
     }
 
     fun setAudioDevice(deviceId: String) {
-        synchronized(coreLock) {
-            val activeCore = requireCore()
-            runOnMainSync {
-                val matchingDevice = activeCore.extendedAudioDevices.firstOrNull {
-                    getAudioDeviceId(it) == deviceId
-                } ?: throw CodedException(
-                    "ERR_AUDIO_DEVICE_NOT_FOUND",
-                    "No audio device found matching id '$deviceId'.",
-                    null
-                )
+        val activeCore = requireCore()
+        val matchingDevice = activeCore.extendedAudioDevices.firstOrNull {
+            getAudioDeviceId(it) == deviceId
+        } ?: throw CodedException(
+            "ERR_AUDIO_DEVICE_NOT_FOUND",
+            "No audio device found matching id '$deviceId'.",
+            null
+        )
 
-                if (matchingDevice.hasCapability(AudioDevice.Capabilities.CapabilityPlay)) {
-                    activeCore.outputAudioDevice = matchingDevice
-                }
-                if (matchingDevice.hasCapability(AudioDevice.Capabilities.CapabilityRecord)) {
-                    activeCore.inputAudioDevice = matchingDevice
-                }
-
-                logDebug(
-                    "AudioControl setAudioDevice -> ${matchingDevice.deviceName} (${matchingDevice.type.name}) " +
-                            "[play=${matchingDevice.hasCapability(AudioDevice.Capabilities.CapabilityPlay)}, " +
-                            "record=${matchingDevice.hasCapability(AudioDevice.Capabilities.CapabilityRecord)}]"
-                )
-            }
+        if (matchingDevice.hasCapability(AudioDevice.Capabilities.CapabilityPlay)) {
+            activeCore.outputAudioDevice = matchingDevice
         }
+        if (matchingDevice.hasCapability(AudioDevice.Capabilities.CapabilityRecord)) {
+            activeCore.inputAudioDevice = matchingDevice
+        }
+
+        logDebug(
+            "AudioControl setAudioDevice -> ${matchingDevice.deviceName} (${matchingDevice.type.name}) " +
+                "[play=${matchingDevice.hasCapability(AudioDevice.Capabilities.CapabilityPlay)}, " +
+                "record=${matchingDevice.hasCapability(AudioDevice.Capabilities.CapabilityRecord)}]"
+        )
     }
 
     fun sendDtmf(digit: String) {
@@ -701,58 +736,46 @@ class LinphoneCoreManager(
             )
         }
         val dtmfChar = normalized[0]
-        synchronized(coreLock) {
-            val activeCore = requireCore()
-            runOnMainSync {
-                val targetCall = activeCore.currentCall ?: activeCore.calls.firstOrNull {
-                    it.state == Call.State.StreamsRunning || it.state == Call.State.Connected
-                } ?: throw CodedException(
-                    "ERR_NO_ACTIVE_CALL",
-                    "Cannot send DTMF '$dtmfChar': no active call is currently connected.",
-                    null
-                )
-                activeCore.useRfc2833ForDtmf = true
-                targetCall.sendDtmf(dtmfChar)
-                activeCore.playDtmf(dtmfChar, 180)
-            }
-        }
+        val activeCore = requireCore()
+        val targetCall = activeCore.currentCall ?: activeCore.calls.firstOrNull {
+            it.state == Call.State.StreamsRunning || it.state == Call.State.Connected
+        } ?: throw CodedException(
+            "ERR_NO_ACTIVE_CALL",
+            "Cannot send DTMF '$dtmfChar': no active call is currently connected.",
+            null
+        )
+        activeCore.useRfc2833ForDtmf = true
+        targetCall.sendDtmf(dtmfChar)
+        activeCore.playDtmf(dtmfChar, 180)
     }
 
     fun transferCall(callId: String, targetSipUri: String) {
-        synchronized(coreLock) {
-            val activeCore = requireCore()
-            if (targetSipUri.isBlank()) {
-                throw CodedException("ERR_INVALID_ARGS", "Target SIP URI or extension is required.", null)
-            }
-            runOnMainSync {
-                val targetCall = findCallById(activeCore, callId)
-                    ?: throw CodedException("ERR_CALL_NOT_FOUND", "No call found for callId '$callId'.", null)
-                val destinationAddress = activeCore.interpretUrl(targetSipUri.trim(), false)
-                    ?: throw CodedException("ERR_INVALID_URI", "Invalid transfer destination: '$targetSipUri'.", null)
-                val result = targetCall.transferTo(destinationAddress)
-                if (result != 0) {
-                    throw CodedException("ERR_TRANSFER_FAILED", "Failed to initiate blind transfer (code $result).", null)
-                }
-            }
+        val activeCore = requireCore()
+        if (targetSipUri.isBlank()) {
+            throw CodedException("ERR_INVALID_ARGS", "Target SIP URI or extension is required.", null)
         }
-    }
-    fun attendedTransfer(callIdToTransfer: String, targetCallId: String) {
-        synchronized(coreLock) {
-            val activeCore = requireCore()
-            if (callIdToTransfer == targetCallId) {
-                throw CodedException("ERR_INVALID_ARGS", "Cannot transfer a call to itself.", null)
-            }
-            runOnMainSync {
-                val sourceCall = findCallById(activeCore, callIdToTransfer)
-                    ?: throw CodedException("ERR_CALL_NOT_FOUND", "No call found for callIdToTransfer '$callIdToTransfer'.", null)
-                val destinationCall = findCallById(activeCore, targetCallId)
-                    ?: throw CodedException("ERR_CALL_NOT_FOUND", "No call found for targetCallId '$targetCallId'.", null)
-                val result = sourceCall.transferToAnother(destinationCall)
-                if (result != 0) {
-                    throw CodedException("ERR_TRANSFER_FAILED", "Failed to initiate attended transfer (code $result).", null)
-                }
-            }
+        val targetCall = findCallById(activeCore, callId)
+            ?: throw CodedException("ERR_CALL_NOT_FOUND", "No call found for callId '$callId'.", null)
+        val destinationAddress = activeCore.interpretUrl(targetSipUri.trim(), false)
+            ?: throw CodedException("ERR_INVALID_URI", "Invalid transfer destination: '$targetSipUri'.", null)
+        val result = targetCall.transferTo(destinationAddress)
+        if (result != 0) {
+            throw CodedException("ERR_TRANSFER_FAILED", "Failed to initiate blind transfer (code $result).", null)
         }
     }
 
+    fun attendedTransfer(callIdToTransfer: String, targetCallId: String) {
+        val activeCore = requireCore()
+        if (callIdToTransfer == targetCallId) {
+            throw CodedException("ERR_INVALID_ARGS", "Cannot transfer a call to itself.", null)
+        }
+        val sourceCall = findCallById(activeCore, callIdToTransfer)
+            ?: throw CodedException("ERR_CALL_NOT_FOUND", "No call found for callIdToTransfer '$callIdToTransfer'.", null)
+        val destinationCall = findCallById(activeCore, targetCallId)
+            ?: throw CodedException("ERR_CALL_NOT_FOUND", "No call found for targetCallId '$targetCallId'.", null)
+        val result = sourceCall.transferToAnother(destinationCall)
+        if (result != 0) {
+            throw CodedException("ERR_TRANSFER_FAILED", "Failed to initiate attended transfer (code $result).", null)
+        }
+    }
 }

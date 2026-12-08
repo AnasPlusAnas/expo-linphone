@@ -35,6 +35,7 @@ class NotificationOptionsRecord : Record {
 class InitializeOptionsRecord : Record {
     @Field
     val debug: Boolean = false
+
     @Field
     val notifications: NotificationOptionsRecord? = null
 
@@ -42,7 +43,7 @@ class InitializeOptionsRecord : Record {
     val verifyServerCertificates: Boolean = true
 
     @Field
-    val verifyServerCn: Boolean = true
+    val verifyServerCN: Boolean = true
 }
 
 class RegisterOptionsRecord : Record {
