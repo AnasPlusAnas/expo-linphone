@@ -8,6 +8,7 @@ Expo native module wrapping the [Linphone SDK](https://www.linphone.org/) (`org.
 
 - **Core Lifecycle & TLS Configuration:** Initialize/terminate Linphone Core, toggle TLS certificate and Common Name verification at runtime without restarting active calls.
 - **NAT Traversal (ICE / STUN / TURN):** Configure Core-level or per-account ICE, STUN, TURN relays (with UDP/TCP/TLS and TURN auth), UPnP, static NAT IP overrides, and forced TURN relay mode.
+- **Media Encryption (SRTP / ZRTP / DTLS):** Core-level default encryption with mandatory mode, per-call encryption overrides on `call()` / `answer()`, live `onCallEncryptionChanged` events, and ZRTP SAS (Short Authentication String) verification.
 - **SIP Registration:** Register/unregister/clear accounts with `UDP`, `TCP`, or `TLS`, custom port, display name, and Digest `authId`.
 - **Voice Calling & Multi-Leg Snapshot:** Place, answer, hang up, pause, and resume calls with live `CallSnapshot` state.
 - **Foreground Call Notification Service (Android):** Incoming/ongoing call notifications (`Notification.CallStyle` on Android 12+), customizable labels, ringtone, and notification actions (`Answer` / `Decline` / `Hangup`).
@@ -175,6 +176,25 @@ await ExpoLinphone.setNatPolicy({
 });
 ```
 
+### Media Encryption (SRTP / ZRTP / DTLS)
+- `setMediaEncryption(encryption: MediaEncryption): Promise<void>`
+- `setMediaEncryptionMandatory(mandatory: boolean): Promise<void>`
+- `getMediaEncryption(): Promise<MediaEncryptionInfo>`
+- `getAuthenticationToken(callId?: string): Promise<string>`
+- `setAuthenticationTokenVerified(callId: string, verified: boolean): Promise<void>`
+
+`MediaEncryption` is `'None' | 'SRTP' | 'ZRTP' | 'DTLS'`. The Core-level setting applies to new calls; individual calls can override it via the `options` argument of `call()` / `answer()`. When `mandatory` is true, calls that cannot negotiate the configured encryption fail instead of continuing unencrypted.
+
+```ts
+await ExpoLinphone.setMediaEncryption('SRTP');
+await ExpoLinphone.setMediaEncryptionMandatory(true);
+
+// Per-call override
+await ExpoLinphone.call('1002', { encryption: 'ZRTP' });
+```
+
+For ZRTP, subscribe to `onCallEncryptionChanged`, display the `authenticationToken` (SAS) to the user, and call `setAuthenticationTokenVerified()` once both parties confirm the codes match.
+
 ### SIP Accounts
 - `register(options: RegisterOptions): Promise<void>`
 - `unregister(): Promise<void>`
@@ -182,8 +202,8 @@ await ExpoLinphone.setNatPolicy({
 - `getRegistrationState(): RegistrationState`
 
 ### Calls & Snapshot
-- `call(sipUri: string): Promise<void>`
-- `answer(callId?: string): Promise<void>`
+- `call(sipUri: string, options?: CallOptions): Promise<void>`
+- `answer(callId?: string, options?: CallOptions): Promise<void>`
 - `hangup(callId?: string): Promise<void>`
 - `pauseCall(callId: string): Promise<void>`
 - `resumeCall(callId: string): Promise<void>`
@@ -216,6 +236,7 @@ Subscribe via `ExpoLinphone.addListener(eventName, callback)`:
 - `onConferenceStateChanged`: `ConferenceStateEvent`
 - `onCallTransferStateChanged`: `CallTransferStateEvent`
 - `onAudioDevicesChanged`: `AudioDevicesChangedEvent` (`{ devices: AudioDeviceInfo[] }`)
+- `onCallEncryptionChanged`: `CallEncryptionChangedEvent` (`{ callId, encrypted, authenticationToken }`)
 
 ---
 

@@ -9,9 +9,10 @@ Checklist of remaining **Linphone SDK audio & voice-calling features** (and futu
 - [x] **NAT Traversal (`NatPolicy`: ICE / STUN / TURN)**
   - Exposed via `setNatPolicy`, `getNatPolicy`, `clearNatPolicy`, `InitializeOptions.natPolicy`, `RegisterOptions.natPolicy`, and `CallLeg.iceState` (`IceState`).
 
-- [ ] **Media Encryption (`MediaEncryption`: SRTP / ZRTP / DTLS)**
-  - Expose `Core.setMediaEncryption(...)`, `Core.setMediaEncryptionMandatory(...)`, `CallParams.setMediaEncryption(...)`, and `CallParams.setSrtpSuites(...)`.
+- [x] **Media Encryption (`MediaEncryption`: SRTP / ZRTP / DTLS)**
+  - Expose `Core.setMediaEncryption(...)`, `Core.setMediaEncryptionMandatory(...)`, and `CallParams.setMediaEncryption(...)` via the `options` argument of `call()` / `answer()`.
   - Emit `onCallEncryptionChanged` and support ZRTP SAS verification (`Call.getAuthenticationToken()`, `Call.setAuthenticationTokenVerified(...)`).
+  - Skipped (intentionally): `CallParams.setSrtpSuites(...)` — niche SRTP crypto-suite selection, deferred until actually needed.
 
 - [ ] **Audio Route Change Events & Per-Call Routing**
   - Listen to `CoreListener.onAudioDeviceChanged(core, device)` so JS receives OS-triggered route switches (e.g., Bluetooth disconnect or wired headset plug-in).

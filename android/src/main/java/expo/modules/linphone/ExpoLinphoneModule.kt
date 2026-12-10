@@ -47,7 +47,8 @@ class ExpoLinphoneModule : Module() {
             "onCallStateChanged",
             "onConferenceStateChanged",
             "onCallTransferStateChanged",
-            "onAudioDevicesChanged"
+            "onAudioDevicesChanged",
+            "onCallEncryptionChanged"
         )
 
         // Core Lifecycle & Configuration
@@ -58,7 +59,9 @@ class ExpoLinphoneModule : Module() {
                 options?.debug ?: false,
                 options?.verifyServerCertificates ?: true,
                 options?.verifyServerCN ?: true,
-                options?.natPolicy
+                options?.natPolicy,
+                options?.mediaEncryption,
+                options?.mediaEncryptionMandatory
             )
         }.runOnQueue(Queues.MAIN)
 
@@ -81,6 +84,27 @@ class ExpoLinphoneModule : Module() {
 
         AsyncFunction("clearNatPolicy") {
             coreManager.clearNatPolicy()
+        }.runOnQueue(Queues.MAIN)
+
+        // Media Encryption (SRTP / ZRTP / DTLS) & ZRTP SAS Verification
+        AsyncFunction("setMediaEncryption") { encryption: String ->
+            coreManager.setMediaEncryption(encryption)
+        }.runOnQueue(Queues.MAIN)
+
+        AsyncFunction("setMediaEncryptionMandatory") { mandatory: Boolean ->
+            coreManager.setMediaEncryptionMandatory(mandatory)
+        }.runOnQueue(Queues.MAIN)
+
+        AsyncFunction("getMediaEncryption") {
+            return@AsyncFunction coreManager.getMediaEncryption()
+        }.runOnQueue(Queues.MAIN)
+
+        AsyncFunction("getAuthenticationToken") { callId: String? ->
+            return@AsyncFunction coreManager.getAuthenticationToken(callId)
+        }.runOnQueue(Queues.MAIN)
+
+        AsyncFunction("setAuthenticationTokenVerified") { callId: String, verified: Boolean ->
+            coreManager.setAuthenticationTokenVerified(callId, verified)
         }.runOnQueue(Queues.MAIN)
 
         AsyncFunction("terminate") {
@@ -109,12 +133,12 @@ class ExpoLinphoneModule : Module() {
         }
 
         // Audio Calls & Multi-Leg Controls
-        AsyncFunction("call") { sipUri: String ->
-            coreManager.call(sipUri)
+        AsyncFunction("call") { sipUri: String, options: CallOptionsRecord? ->
+            coreManager.call(sipUri, options)
         }.runOnQueue(Queues.MAIN)
 
-        AsyncFunction("answer") { callId: String? ->
-            coreManager.answer(callId)
+        AsyncFunction("answer") { callId: String?, options: CallOptionsRecord? ->
+            coreManager.answer(callId, options)
         }.runOnQueue(Queues.MAIN)
 
         AsyncFunction("hangup") { callId: String? ->

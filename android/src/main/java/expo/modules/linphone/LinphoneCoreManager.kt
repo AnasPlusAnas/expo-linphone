@@ -12,12 +12,14 @@ import org.linphone.core.Account
 import org.linphone.core.AccountListenerStub
 import org.linphone.core.AudioDevice
 import org.linphone.core.Call
+import org.linphone.core.CallParams
 import org.linphone.core.Conference
 import org.linphone.core.Core
 import org.linphone.core.CoreListenerStub
 import org.linphone.core.Factory
 import org.linphone.core.LogLevel
 import org.linphone.core.MediaDirection
+import org.linphone.core.MediaEncryption
 import org.linphone.core.NatPolicy
 import org.linphone.core.RegistrationState
 import org.linphone.core.TransportType
@@ -216,6 +218,24 @@ class LinphoneCoreManager(
             logDebug("AudioDevicesListUpdated count=${devices.size}")
             onEvent("onAudioDevicesChanged", mapOf("devices" to devices))
         }
+
+        override fun onCallEncryptionChanged(
+            core: Core,
+            call: Call,
+            mediaEncryptionEnabled: Boolean,
+            authenticationToken: String?
+        ) {
+            val callId = getCallId(call)
+            logDebug("EncryptionListener id=$callId encrypted=$mediaEncryptionEnabled token=${authenticationToken ?: ""}")
+            onEvent(
+                "onCallEncryptionChanged",
+                mapOf(
+                    "callId" to callId,
+                    "encrypted" to mediaEncryptionEnabled,
+                    "authenticationToken" to (authenticationToken ?: "")
+                )
+            )
+        }
     }
 
     private fun requireCore(): Core {
@@ -239,6 +259,31 @@ class LinphoneCoreManager(
                 "RECORD_AUDIO permission is required to place or answer a call.",
                 null
             )
+        }
+    }
+
+    private fun parseMediaEncryption(activeCore: Core, value: String): MediaEncryption {
+        val encryption = MediaEncryption.values().firstOrNull {
+            it.name.equals(value.trim(), ignoreCase = true)
+        } ?: throw CodedException(
+            "ERR_INVALID_ARGS",
+            "Unsupported media encryption '$value'. Expected None, SRTP, ZRTP, or DTLS.",
+            null
+        )
+        if (!activeCore.isMediaEncryptionSupported(encryption)) {
+            throw CodedException(
+                "ERR_INVALID_ARGS",
+                "Media encryption '${encryption.name}' is not supported by this Linphone build.",
+                null
+            )
+        }
+        return encryption
+    }
+
+    private fun applyCallOptions(activeCore: Core, params: CallParams?, options: CallOptionsRecord?) {
+        if (params == null || options == null) return
+        options.encryption?.let { value ->
+            params.mediaEncryption = parseMediaEncryption(activeCore, value)
         }
     }
 
@@ -419,7 +464,9 @@ class LinphoneCoreManager(
         debug: Boolean,
         verifyServerCertificates: Boolean = true,
         verifyServerCN: Boolean = true,
-        natPolicy: NatPolicyOptionsRecord? = null
+        natPolicy: NatPolicyOptionsRecord? = null,
+        mediaEncryption: String? = null,
+        mediaEncryptionMandatory: Boolean? = null
     ): Map<String, Any> {
         core?.let { existingCore ->
             return mapOf(
@@ -452,6 +499,18 @@ class LinphoneCoreManager(
             applyNatPolicyOptions(newCore, policy, natPolicy, applyCoreRelayFlag = true)
             newCore.natPolicy = policy
         }
+
+        mediaEncryption?.let { value ->
+            val result = newCore.setMediaEncryption(parseMediaEncryption(newCore, value))
+            if (result != 0) {
+                throw CodedException(
+                    "ERR_INVALID_ARGS",
+                    "Failed to apply media encryption '$value' (SDK error code $result).",
+                    null
+                )
+            }
+        }
+        mediaEncryptionMandatory?.let { newCore.setMediaEncryptionMandatory(it) }
 
         newCore.start()
 
@@ -493,6 +552,33 @@ class LinphoneCoreManager(
         activeCore.natPolicy?.clear()
         activeCore.isForcedIceRelayEnabled = false
         logDebug("NAT policy cleared")
+    }
+
+    fun setMediaEncryption(encryption: String) {
+        val activeCore = requireCore()
+        val result = activeCore.setMediaEncryption(parseMediaEncryption(activeCore, encryption))
+        if (result != 0) {
+            throw CodedException(
+                "ERR_INVALID_ARGS",
+                "Failed to set media encryption '$encryption' (SDK error code $result).",
+                null
+            )
+        }
+        logDebug("MediaEncryption set to $encryption")
+    }
+
+    fun setMediaEncryptionMandatory(mandatory: Boolean) {
+        val activeCore = requireCore()
+        activeCore.setMediaEncryptionMandatory(mandatory)
+        logDebug("MediaEncryption mandatory=$mandatory")
+    }
+
+    fun getMediaEncryption(): Map<String, Any> {
+        val activeCore = requireCore()
+        return mapOf(
+            "encryption" to activeCore.mediaEncryption.name,
+            "mandatory" to activeCore.isMediaEncryptionMandatory
+        )
     }
 
     fun terminate() {
@@ -611,7 +697,7 @@ class LinphoneCoreManager(
         cachedRegistrationState = RegistrationState.None.name
     }
 
-    fun call(sipUri: String) {
+    fun call(sipUri: String, options: CallOptionsRecord? = null) {
         val activeCore = requireCore()
         if (sipUri.isBlank()) {
             throw CodedException("ERR_INVALID_ARGS", "Destination SIP URI or extension is required.", null)
@@ -624,6 +710,7 @@ class LinphoneCoreManager(
         params?.isAudioEnabled = true
         params?.isVideoEnabled = false
         params?.audioDirection = MediaDirection.SendRecv
+        applyCallOptions(activeCore, params, options)
         val matchingAccount = activeCore.accountList.firstOrNull {
             it.params.domain.equals(address.domain, ignoreCase = true)
         }
@@ -637,7 +724,7 @@ class LinphoneCoreManager(
         }
     }
 
-    fun answer(callId: String?) {
+    fun answer(callId: String?, options: CallOptionsRecord? = null) {
         val activeCore = requireCore()
         ensureRecordAudioPermission()
 
@@ -656,6 +743,7 @@ class LinphoneCoreManager(
         val params = activeCore.createCallParams(targetCall)
         params?.isAudioEnabled = true
         params?.isVideoEnabled = false
+        applyCallOptions(activeCore, params, options)
         if (params != null) {
             targetCall.acceptWithParams(params)
         } else {
@@ -711,6 +799,25 @@ class LinphoneCoreManager(
         val targetCall = findCallById(activeCore, callId)
             ?: throw CodedException("ERR_CALL_NOT_FOUND", "No call found for callId '$callId'.", null)
         targetCall.resume()
+    }
+
+    fun getAuthenticationToken(callId: String?): String {
+        val activeCore = requireCore()
+        val targetCall = if (!callId.isNullOrBlank()) {
+            findCallById(activeCore, callId)
+                ?: throw CodedException("ERR_CALL_NOT_FOUND", "No call found for callId '$callId'.", null)
+        } else {
+            activeCore.currentCall ?: activeCore.calls.firstOrNull()
+        } ?: return ""
+        return targetCall.authenticationToken ?: ""
+    }
+
+    fun setAuthenticationTokenVerified(callId: String, verified: Boolean) {
+        val activeCore = requireCore()
+        val targetCall = findCallById(activeCore, callId)
+            ?: throw CodedException("ERR_CALL_NOT_FOUND", "No call found for callId '$callId'.", null)
+        targetCall.setAuthenticationTokenVerified(verified)
+        logDebug("ZRTP SAS verification for $callId set to $verified")
     }
 
     fun getCallSnapshot(): Map<String, Any?> {

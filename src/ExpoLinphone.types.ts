@@ -29,6 +29,8 @@ export type IceState =
   | 'ReflexiveConnection'
   | 'RelayConnection';
 
+export type MediaEncryption = 'None' | 'SRTP' | 'ZRTP' | 'DTLS';
+
 export type TurnTransports = {
   /** Allow UDP transport to the TURN server. */
   udp?: boolean;
@@ -107,6 +109,15 @@ export type InitializeOptions = {
    * Optional Core-level NAT traversal (ICE / STUN / TURN) configuration applied on startup.
    */
   natPolicy?: NatPolicyOptions;
+  /**
+   * Optional Core-level default media encryption (SRTP / ZRTP / DTLS) applied on startup.
+   */
+  mediaEncryption?: MediaEncryption;
+  /**
+   * Optional flag that fails calls which cannot negotiate the configured media encryption.
+   * @default false
+   */
+  mediaEncryptionMandatory?: boolean;
 };
 
 export type CoreInfo = {
@@ -149,6 +160,18 @@ export type RegistrationStateEvent = {
 };
 
 export type CallDirection = 'Incoming' | 'Outgoing';
+
+export type CallOptions = {
+  /** Media encryption to request for this call, overriding the Core-level default. */
+  encryption?: MediaEncryption;
+};
+
+export type MediaEncryptionInfo = {
+  /** Core-level default media encryption used for new calls */
+  encryption: MediaEncryption;
+  /** True when calls that cannot negotiate the configured encryption must fail */
+  mandatory: boolean;
+};
 
 export type CallState =
   | 'Idle'
@@ -223,6 +246,15 @@ export type CallStateEvent = {
   displayName: string;
   /** Whether this is an "Incoming" or "Outgoing" call */
   direction: CallDirection;
+};
+
+export type CallEncryptionChangedEvent = {
+  /** Unique SIP Call-ID identifying this call leg */
+  callId: string;
+  /** True when media encryption is active on this call */
+  encrypted: boolean;
+  /** ZRTP Short Authentication String (SAS) to display and verify; empty for non-ZRTP encryption */
+  authenticationToken: string;
 };
 
 export type DtmfDigit = '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' | '*' | '#';
@@ -323,4 +355,5 @@ export type ExpoLinphoneModuleEvents = {
   onConferenceStateChanged: (event: ConferenceStateEvent) => void;
   onCallTransferStateChanged: (event: CallTransferStateEvent) => void;
   onAudioDevicesChanged: (event: AudioDevicesChangedEvent) => void;
+  onCallEncryptionChanged: (event: CallEncryptionChangedEvent) => void;
 };

@@ -14,6 +14,7 @@ import AudioCall from './components/AudioCall';
 import Conference from './components/Conference';
 import CoreInit from './components/CoreInit';
 import Dtmf from './components/Dtmf';
+import Encryption from './components/Encryption';
 import NatConfig from './components/NatConfig';
 
 export default function App() {
@@ -23,6 +24,7 @@ export default function App() {
   const [eventLog, setEventLog] = useState<string[]>([]);
 
   const appendLog = useCallback((line: string) => {
+    console.log(`[${new Date().toLocaleTimeString()}] ${line}`);
     setEventLog((prev) => [`[${new Date().toLocaleTimeString()}] ${line}`, ...prev.slice(0, 49)]);
   }, []);
 
@@ -89,6 +91,8 @@ export default function App() {
         <AccountReg isInitialized={isInitialized} appendLog={appendLog} />
 
         <NatConfig isInitialized={isInitialized} appendLog={appendLog} />
+
+        <Encryption isInitialized={isInitialized} appendLog={appendLog} />
 
         <AudioCall
           isInitialized={isInitialized}

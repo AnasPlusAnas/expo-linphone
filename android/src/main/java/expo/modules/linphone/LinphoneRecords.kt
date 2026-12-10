@@ -81,6 +81,11 @@ class NatPolicyOptionsRecord : Record {
     val forcedIceRelay: Boolean? = null
 }
 
+class CallOptionsRecord : Record {
+    @Field
+    val encryption: String? = null
+}
+
 class InitializeOptionsRecord : Record {
     @Field
     val debug: Boolean = false
@@ -96,6 +101,12 @@ class InitializeOptionsRecord : Record {
 
     @Field
     val natPolicy: NatPolicyOptionsRecord? = null
+
+    @Field
+    val mediaEncryption: String? = null
+
+    @Field
+    val mediaEncryptionMandatory: Boolean? = null
 }
 
 class RegisterOptionsRecord : Record {

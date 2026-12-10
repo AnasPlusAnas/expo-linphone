@@ -2,11 +2,14 @@ import { NativeModule, requireNativeModule } from 'expo';
 
 import {
   AudioDeviceInfo,
+  CallOptions,
   CallSnapshot,
   CoreInfo,
   DtmfDigit,
   ExpoLinphoneModuleEvents,
   InitializeOptions,
+  MediaEncryption,
+  MediaEncryptionInfo,
   NatPolicyInfo,
   NatPolicyOptions,
   NotificationOptions,
@@ -38,6 +41,18 @@ declare class ExpoLinphoneModule extends NativeModule<ExpoLinphoneModuleEvents> 
   /** Resets Core-level NAT traversal settings (disables ICE, STUN, TURN, and UPnP). */
   clearNatPolicy(): Promise<void>;
 
+  // Media Encryption (SRTP / ZRTP / DTLS)
+  /** Sets the Core-level default media encryption used for new calls. */
+  setMediaEncryption(encryption: MediaEncryption): Promise<void>;
+  /** When true, calls that cannot negotiate the configured media encryption fail instead of continuing unencrypted. */
+  setMediaEncryptionMandatory(mandatory: boolean): Promise<void>;
+  /** Returns the Core-level media encryption policy. */
+  getMediaEncryption(): Promise<MediaEncryptionInfo>;
+  /** Returns the ZRTP Short Authentication String (SAS) of a call, or an empty string when ZRTP is not active. */
+  getAuthenticationToken(callId?: string): Promise<string>;
+  /** Marks the ZRTP SAS of a call as verified (or unverified) after the user compares it with the remote party. */
+  setAuthenticationTokenVerified(callId: string, verified: boolean): Promise<void>;
+
   // Account
   /** Creates and registers a SIP account as the active default account. */
   register(options: RegisterOptions): Promise<void>;
@@ -50,9 +65,9 @@ declare class ExpoLinphoneModule extends NativeModule<ExpoLinphoneModuleEvents> 
 
   // Call & Unified Snapshot
   /** Places an outgoing audio SIP call to a SIP URI or extension. */
-  call(sipUri: string): Promise<void>;
+  call(sipUri: string, options?: CallOptions): Promise<void>;
   /** Answers an incoming call (by callId, or the active ringing call if omitted). */
-  answer(callId?: string): Promise<void>;
+  answer(callId?: string, options?: CallOptions): Promise<void>;
   /** Hangs up a call (by callId, or the current/first active call if omitted). */
   hangup(callId?: string): Promise<void>;
   /** Places an active call leg on hold. */

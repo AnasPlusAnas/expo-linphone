@@ -2,11 +2,14 @@ import { NativeModule, registerWebModule } from 'expo';
 
 import {
   AudioDeviceInfo,
+  CallOptions,
   CallSnapshot,
   CoreInfo,
   DtmfDigit,
   ExpoLinphoneModuleEvents,
   InitializeOptions,
+  MediaEncryption,
+  MediaEncryptionInfo,
   NatPolicyInfo,
   NatPolicyOptions,
   NotificationOptions,
@@ -66,6 +69,30 @@ class ExpoLinphoneModule extends NativeModule<ExpoLinphoneModuleEvents> {
 
   async clearNatPolicy(): Promise<void> {}
 
+  // Media Encryption (SRTP / ZRTP / DTLS)
+  async setMediaEncryption(_encryption: MediaEncryption): Promise<void> {
+    return unsupportedOnWeb();
+  }
+
+  async setMediaEncryptionMandatory(_mandatory: boolean): Promise<void> {
+    return unsupportedOnWeb();
+  }
+
+  async getMediaEncryption(): Promise<MediaEncryptionInfo> {
+    return {
+      encryption: 'None',
+      mandatory: false,
+    };
+  }
+
+  async getAuthenticationToken(_callId?: string): Promise<string> {
+    return '';
+  }
+
+  async setAuthenticationTokenVerified(_callId: string, _verified: boolean): Promise<void> {
+    return unsupportedOnWeb();
+  }
+
   // Account
   async register(_options: RegisterOptions): Promise<void> {
     return unsupportedOnWeb();
@@ -80,11 +107,11 @@ class ExpoLinphoneModule extends NativeModule<ExpoLinphoneModuleEvents> {
   }
 
   // Call & Unified Snapshot
-  async call(_sipUri: string): Promise<void> {
+  async call(_sipUri: string, _options?: CallOptions): Promise<void> {
     return unsupportedOnWeb();
   }
 
-  async answer(_callId?: string): Promise<void> {
+  async answer(_callId?: string, _options?: CallOptions): Promise<void> {
     return unsupportedOnWeb();
   }
 
